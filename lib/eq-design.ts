@@ -9,14 +9,20 @@
  * graphic EQ), plus the peak of that response, which is the headroom the
  * engine takes so nothing the equalizer adds can clip.
  *
- * Ten filters can meet ten sliders exactly, and between them the curve
- * follows a smooth line, but nothing is left over to pin it anywhere else.
- * So the matching shows at the far ends and between opposite moves: below
- * the lowest band and above the highest, the response holds the edge band's
- * value give or take what cancelling its neighbour left (a −2 dB cut at
- * 64 Hz, with 32 Hz held at 0, rises to +0.8 dB under 25 Hz), and a run of
- * cuts can leave a ripple of a few tenths above 0 dB beside it. The peak
- * search sees those too, so the headroom covers them.
+ * The bank has a peaking filter on every band and a shelf beyond each end.
+ * The ten peaking filters are solved so that ten sliders are met exactly.
+ * The shelves are not solved: each takes its edge slider as it is. A low
+ * shelf plays its gain everywhere below its corner, right down to DC, and a
+ * high shelf plays its gain up to Nyquist, so below 32 Hz and above 16 kHz
+ * the curve holds the edge sliders instead of running on past them. The
+ * edge bands' own peaking filters make up whatever the shelves have not yet
+ * reached at 32 Hz and 16 kHz.
+ *
+ * Between the bands and a shelf's plateau the curve stays close to the edge
+ * value without being pinned to it. At 48 kHz, 32 Hz at +6 rises to +6.6
+ * just below the band, and 16 kHz at +6 to +6.2 above it. A run of cuts can
+ * leave a ripple of a few tenths above 0 dB beside it. The peak search sees
+ * all of these, so the headroom covers them.
  *
  * The magnitude math is the Web Audio spec's BiquadFilterNode formulas
  * (Audio EQ Cookbook, shelf slope S = 1), so what is designed here is what
@@ -31,17 +37,23 @@ import type { EqualizerBand } from "@/lib/eq-presets"
  * wider than one octave (1.39), so with matching the response between two
  * sliders follows a smooth line instead of dipping between their peaks.
  * Measured: the worst gap between the heard curve and a smooth line through
- * the sliders is 0.7 dB for the built-in presets, against 1.4 dB at Q = 1.41.
+ * the sliders is 0.5 dB for the built-in presets, against 1.2 dB at Q = 1.41.
  */
 export const PEAKING_Q = 1
 
 /**
- * The shelves' corners sit half an octave outside the edge bands (32 Hz →
- * 45 Hz, 16 kHz → 11.3 kHz). A shelf gives half its gain at its corner, so
- * with the corner on the band's own frequency the band only reached half its
- * value there. Half an octave out is the edge of the band's own octave: the
- * shelf has all but arrived at the band's frequency and holds the value
- * beyond it, to DC and to Nyquist.
+ * The shelves' corners sit half an octave inside the edge bands: 32 Hz → 45 Hz
+ * and 16 kHz → 11.3 kHz. A shelf reaches half its gain at its corner, so the
+ * corner sets how far into the bands the edge level reaches before the
+ * peaking filters take over.
+ *
+ * Measured over the built-in presets and single bands at ±6 dB, at 44.1,
+ * 48 and 96 kHz. Each row gives the largest gap from the edge slider beyond
+ * the bands, then the largest gap from a straight line between sliders:
+ * - Half an octave in: 0.6 dB beyond, 0.8 dB between.
+ * - Corners on the bands: 0.9 dB beyond, 2.4 dB between.
+ * - A whole octave in: 0.5 dB beyond, 1.0 dB between.
+ * - No shelves at all: 6 dB beyond, since the curve falls back to 0.
  */
 const SHELF_CORNER_OFFSET = Math.SQRT2
 
@@ -88,7 +100,7 @@ export interface EqFilterSpec {
 
 /** The filter gains that play the sliders' curve, and that curve's highest point. */
 export interface EqDesign {
-  /** Gain for each filter, in dB, in band order. */
+  /** Gain for each filter of `eqFilterSpecs`, in dB, in the same order. */
   filterGains: number[]
   /** Highest point of the combined response over the whole band, DC to Nyquist, in dB. */
   peakDb: number
@@ -96,14 +108,18 @@ export interface EqDesign {
 
 type Coefficients = readonly [b0: number, b1: number, b2: number, a0: number, a1: number, a2: number]
 
-/** The filter bank for bands at these frequencies: a low shelf, peaking bands, a high shelf. */
+/**
+ * The filter bank for bands at these frequencies: a low shelf, a peaking
+ * filter on every band, and a high shelf, in that order.
+ */
 export function eqFilterSpecs(frequencies: readonly number[]): EqFilterSpec[] {
-  const last = frequencies.length - 1
-  return frequencies.map((frequency, index) => {
-    if (last > 0 && index === 0) return { type: "lowshelf", frequency: frequency * SHELF_CORNER_OFFSET }
-    if (last > 0 && index === last) return { type: "highshelf", frequency: frequency / SHELF_CORNER_OFFSET }
-    return { type: "peaking", frequency, Q: PEAKING_Q }
-  })
+  const peaking = frequencies.map((frequency): EqFilterSpec => ({ type: "peaking", frequency, Q: PEAKING_Q }))
+  if (frequencies.length < 2) return peaking
+  return [
+    { type: "lowshelf", frequency: frequencies[0] * SHELF_CORNER_OFFSET },
+    ...peaking,
+    { type: "highshelf", frequency: frequencies[frequencies.length - 1] / SHELF_CORNER_OFFSET },
+  ]
 }
 
 /** A biquad's coefficients, exactly as the Web Audio spec computes them for BiquadFilterNode. */
@@ -241,29 +257,35 @@ function responsePeakDb(bank: readonly Coefficients[], sampleRate: number): numb
  * The filter gains that make the bank play each band's slider value at the
  * band's frequency, and the peak of the response they make.
  *
- * Newton's method on the response in dB: the first step solves the
- * linearized interaction, and each refinement corrects what the filters'
+ * The shelves take the edge sliders as they are. The peaking filters are
+ * solved with Newton's method on the response in dB. The first step solves
+ * the linearized interaction, and each refinement corrects what the filters'
  * slight non-linearity left over. A flat equalizer returns exact zeros, so
  * every biquad is an identity and the path stays bit-transparent.
  */
 export function designEq(bands: readonly EqualizerBand[], sampleRate: number): EqDesign {
   const targets = bands.map((band) => band.gain)
-  if (targets.every((gain) => gain === 0)) {
-    return { filterGains: targets.map(() => 0), peakDb: 0 }
-  }
-
   const frequencies = bands.map((band) => band.frequency)
   const specs = eqFilterSpecs(frequencies)
-  const jacobian = interactionMatrix(specs, frequencies, sampleRate)
+  if (targets.every((gain) => gain === 0)) {
+    return { filterGains: specs.map(() => 0), peakDb: 0 }
+  }
 
-  let gains = solveLinear(jacobian, targets).map(clampFilterGain)
-  for (let step = 0; step < MAX_REFINEMENTS; step++) {
-    const bank = bankCoefficients(specs, gains, sampleRate)
+  const hasShelves = specs.length > frequencies.length
+  const peakingSpecs = hasShelves ? specs.slice(1, -1) : specs
+  const withShelves = (peaking: readonly number[]) =>
+    hasShelves ? [clampFilterGain(targets[0]), ...peaking, clampFilterGain(targets[targets.length - 1])] : [...peaking]
+  const jacobian = interactionMatrix(peakingSpecs, frequencies, sampleRate)
+
+  let peaking = frequencies.map(() => 0)
+  for (let step = 0; step <= MAX_REFINEMENTS; step++) {
+    const bank = bankCoefficients(specs, withShelves(peaking), sampleRate)
     const errors = frequencies.map((frequency, i) => targets[i] - bankResponseDb(bank, frequency, sampleRate))
     if (errors.every((error) => Math.abs(error) < MATCH_TOLERANCE_DB)) break
     const correction = solveLinear(jacobian, errors)
-    gains = gains.map((gain, i) => clampFilterGain(gain + correction[i]))
+    peaking = peaking.map((gain, i) => clampFilterGain(gain + correction[i]))
   }
 
-  return { filterGains: gains, peakDb: responsePeakDb(bankCoefficients(specs, gains, sampleRate), sampleRate) }
+  const filterGains = withShelves(peaking)
+  return { filterGains, peakDb: responsePeakDb(bankCoefficients(specs, filterGains, sampleRate), sampleRate) }
 }
