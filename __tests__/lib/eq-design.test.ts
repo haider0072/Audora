@@ -1,0 +1,143 @@
+import { designEq, eqFilterSpecs, eqResponseDb, PEAKING_Q, type EqFilterSpec } from "@/lib/eq-design"
+import { BUILT_IN_PRESETS, EQ_GAIN_LIMIT, type EqualizerBand } from "@/lib/eq-presets"
+
+const FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+const RATES = [44100, 48000, 96000]
+const MY_EQ = BUILT_IN_PRESETS.find((preset) => preset.id === "my-eq")!.gains
+
+const bands = (gains: readonly number[]): EqualizerBand[] =>
+  FREQUENCIES.map((frequency, index) => ({ frequency, gain: gains[index], label: `${frequency}Hz` }))
+
+/** Response of a design at each frequency, in dB. */
+function heard(gains: readonly number[], sampleRate: number, at: readonly number[]): number[] {
+  const { filterGains } = designEq(bands(gains), sampleRate)
+  const specs = eqFilterSpecs(FREQUENCIES)
+  return at.map((frequency) => eqResponseDb(specs, filterGains, frequency, sampleRate))
+}
+
+describe("the biquad math", () => {
+  // The bank as it was before matching: shelves on the edge bands, Q 1.41,
+  // sliders straight into the filters. The numbers are what Chromium's own
+  // BiquadFilterNode.getFrequencyResponse returned for it, so they pin this
+  // module's formulas to what the browser plays.
+  const OLD_BANK: EqFilterSpec[] = FREQUENCIES.map((frequency, index) => {
+    if (index === 0) return { type: "lowshelf", frequency }
+    if (index === FREQUENCIES.length - 1) return { type: "highshelf", frequency }
+    return { type: "peaking", frequency, Q: 1.41 }
+  })
+
+  it("matches Chromium's response for My EQ at 44.1 kHz", () => {
+    const chromium: [number, number][] = [
+      [32, 1.2], [64, 2.7], [125, 3.3], [250, 0.3], [500, -1.6], [1000, -1.7], [2000, 0.1],
+      [4000, 2.3], [8000, 6.1], [10000, 3.6], [12000, 2.0], [14000, 1.9], [16000, 3.2],
+    ]
+    for (const [frequency, db] of chromium) {
+      expect(eqResponseDb(OLD_BANK, MY_EQ, frequency, 44100)).toBeCloseTo(db, 1)
+    }
+  })
+
+  it("matches Chromium's half-gain shelf at 48 kHz: +6 dB at 16 kHz gave +3.0", () => {
+    const top6 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 6]
+    const chromium: [number, number][] = [[8000, 0.1], [12000, 0.6], [14000, 1.5], [16000, 3.0]]
+    for (const [frequency, db] of chromium) {
+      expect(eqResponseDb(OLD_BANK, top6, frequency, 48000)).toBeCloseTo(db, 1)
+    }
+  })
+})
+
+describe("eqFilterSpecs", () => {
+  it("puts the shelves half an octave outside the edge bands and the rest at Q 1", () => {
+    const specs = eqFilterSpecs(FREQUENCIES)
+    expect(specs[0]).toEqual({ type: "lowshelf", frequency: 32 * Math.SQRT2 })
+    expect(specs[9]).toEqual({ type: "highshelf", frequency: 16000 / Math.SQRT2 })
+    specs.slice(1, -1).forEach((spec, index) => {
+      expect(spec).toEqual({ type: "peaking", frequency: FREQUENCIES[index + 1], Q: PEAKING_Q })
+    })
+    expect(PEAKING_Q).toBe(1)
+  })
+})
+
+describe("designEq", () => {
+  it.each(RATES)("plays every built-in preset's sliders at their own frequencies at %i Hz", (sampleRate) => {
+    for (const preset of BUILT_IN_PRESETS) {
+      const response = heard(preset.gains, sampleRate, FREQUENCIES)
+      response.forEach((db, index) => expect(Math.abs(db - preset.gains[index])).toBeLessThan(0.01))
+    }
+  })
+
+  it("gives an edge band its whole value at its own frequency", () => {
+    for (const sampleRate of RATES) {
+      const [at16k] = heard([0, 0, 0, 0, 0, 0, 0, 0, 0, 6], sampleRate, [16000])
+      const [at32] = heard([6, 0, 0, 0, 0, 0, 0, 0, 0, 0], sampleRate, [32])
+      expect(at16k).toBeCloseTo(6, 2)
+      expect(at32).toBeCloseTo(6, 2)
+    }
+  })
+
+  it("fills My EQ's treble between 8 and 16 kHz and holds it above, instead of a 3.5 dB hole", () => {
+    const [at10k, at12k, at14k, at18k, at20k] = heard(MY_EQ, 48000, [10000, 12000, 14000, 18000, 20000])
+    for (const db of [at10k, at12k, at14k]) expect(db).toBeGreaterThan(5.3)
+    for (const db of [at18k, at20k]) expect(db).toBeGreaterThan(5.5)
+  })
+
+  it("keeps neighbouring bands from bleeding: one band moved leaves the next one at 0 dB", () => {
+    const response = heard([0, 0, 0, 0, 0, 12, 0, 0, 0, 0], 48000, [500, 1000, 2000])
+    expect(response[0]).toBeCloseTo(0, 2)
+    expect(response[1]).toBeCloseTo(12, 2)
+    expect(response[2]).toBeCloseTo(0, 2)
+  })
+
+  it("keeps a flat equalizer bit-transparent: every filter exactly 0 dB", () => {
+    for (const sampleRate of RATES) {
+      const design = designEq(bands(Array(10).fill(0)), sampleRate)
+      expect(design.filterGains).toEqual(Array(10).fill(0))
+      expect(design.peakDb).toBe(0)
+    }
+  })
+
+  it("finds the real peak of the curve, DC to Nyquist", () => {
+    const specs = eqFilterSpecs(FREQUENCIES)
+    for (const preset of [...BUILT_IN_PRESETS.map((p) => p.gains), [0, -2, -1, 0, 0, 0, 0, 0, 0, 0]]) {
+      for (const sampleRate of RATES) {
+        const design = designEq(bands(preset), sampleRate)
+        let brute = -Infinity
+        for (let f = 1; f < sampleRate / 2; f *= 1.002) brute = Math.max(brute, eqResponseDb(specs, design.filterGains, f, sampleRate))
+        brute = Math.max(brute, eqResponseDb(specs, design.filterGains, sampleRate / 2, sampleRate))
+        expect(design.peakDb).toBeGreaterThanOrEqual(brute - 1e-6)
+        expect(design.peakDb).toBeLessThan(brute + 0.01)
+      }
+    }
+  })
+
+  it("takes My EQ's peak above its largest slider, since the curve rises between 8 and 16 kHz", () => {
+    const { peakDb } = designEq(bands(MY_EQ), 48000)
+    expect(peakDb).toBeGreaterThan(5.8)
+    expect(peakDb).toBeLessThan(6)
+  })
+
+  it("stays bounded on a curve no octave-wide bank can follow", () => {
+    const zigzag = Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? EQ_GAIN_LIMIT : -EQ_GAIN_LIMIT))
+    const { filterGains, peakDb } = designEq(bands(zigzag), 48000)
+    filterGains.forEach((gain) => {
+      expect(Number.isFinite(gain)).toBe(true)
+      expect(Math.abs(gain)).toBeLessThanOrEqual(2 * EQ_GAIN_LIMIT)
+    })
+    expect(Number.isFinite(peakDb)).toBe(true)
+  })
+
+  it("meets every slider on random curves across the whole slider range", () => {
+    let seed = 7
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    for (let trial = 0; trial < 200; trial++) {
+      // A random walk: the kind of curve a hand on the faders draws.
+      const gains: number[] = []
+      let level = (random() * 2 - 1) * 8
+      for (let i = 0; i < 10; i++) {
+        level = Math.max(-EQ_GAIN_LIMIT, Math.min(EQ_GAIN_LIMIT, level + (random() * 2 - 1) * 6))
+        gains.push(Math.round(level * 10) / 10)
+      }
+      const sampleRate = RATES[trial % RATES.length]
+      heard(gains, sampleRate, FREQUENCIES).forEach((db, index) => expect(Math.abs(db - gains[index])).toBeLessThan(0.01))
+    }
+  })
+})
