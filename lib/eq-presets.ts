@@ -47,6 +47,13 @@ export const BUILT_IN_PRESETS: EqPreset[] = [
   // sub-bass boost (a 46mm driver can't reproduce it — it only costs
   // headroom), mild warmth, presence lift for vocal clarity, gentle treble.
   { id: "xb100", name: "XB100 Speaker", gains: [0, 0, 1, 0, -1, 0, 1, 1.5, 2.5, 1], preamp: 0, builtIn: true },
+  // Correction for Soundcore Liberty 5 earbuds on their default "Anker
+  // Signature" sound, fitted through this EQ's own curve to the DHRME
+  // measurement in AutoEq, against AutoEq's in-ear target plus 2 dB of bass
+  // below ~100 Hz. It pulls down the 50-125 Hz boom, partly fills the dip
+  // near 200 Hz and tames the early 2 kHz ear-gain peak. Above 6 kHz the
+  // measurement depends on coupler and fit, so the treble stays near flat.
+  { id: "liberty-5", name: "Liberty 5 Earbuds", gains: [-0.2, -3.4, -0.5, 2.2, -1.3, 0, -1.6, 0.3, 0.8, 0.6], preamp: 0, builtIn: true },
   { id: "bass-boost", name: "Bass Boost", gains: [5.5, 4.5, 3.5, 2.5, 1.5, 0, 0, 0, 0, 0], preamp: 0, builtIn: true },
   { id: "bass-reducer", name: "Bass Reducer", gains: [-5.5, -4.5, -3.5, -2.5, -1.5, 0, 0, 0, 0, 0], preamp: 0, builtIn: true },
   { id: "treble-boost", name: "Treble Boost", gains: [0, 0, 0, 0, 0, 1.5, 2.5, 3.5, 4.5, 5.5], preamp: 0, builtIn: true },
