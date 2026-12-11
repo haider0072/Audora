@@ -8,8 +8,12 @@ import type { useAudioEngine } from "@/hooks/use-audio-engine"
 import type { usePlaylistManager } from "@/hooks/use-playlist-manager"
 import { toast } from "@/hooks/use-toast"
 import { LoudnessAnalyzer } from "@/lib/loudness-analyzer"
+import { needsLoudnessMeasure, normalizationFor } from "@/lib/normalization"
 import { createMediaUrl, releaseMediaUrl, songSource, type PlayableSource } from "@/lib/media-source"
 import { waitForCanPlay } from "@/lib/utils"
+
+/** A song's loudness measure, as it is kept on the song. */
+type SongLoudness = Pick<Song, "loudnessLUFS" | "gainCorrection" | "truePeakDb">
 
 type AudioEngine = ReturnType<typeof useAudioEngine>
 type PlaylistManager = ReturnType<typeof usePlaylistManager>
@@ -113,6 +117,13 @@ export function usePlaybackController({
   const selectionRef = useRef<AbortController | null>(null)
   /** The song preloaded into the idle element for a gapless advance. */
   const gaplessNextRef = useRef<Song | null>(null)
+  /**
+   * Each song's loudness measure this session, under way or done; null for
+   * one that failed. A preload and the pick that follows share one measure,
+   * a song's older copy finds the measure its list entry got, and a file that
+   * cannot be measured is not decoded again on every play.
+   */
+  const measuresRef = useRef(new Map<string, Promise<SongLoudness | null>>())
 
   /** Let go of the outgoing song's media URL, unless the incoming song reuses it. */
   const releaseOutgoingUrl = useCallback(
@@ -145,6 +156,47 @@ export function usePlaybackController({
     [releaseOutgoingUrl, setCurrentSong, setIsPlaying, notifySongSelected, preloadUpcomingSongs],
   )
 
+  /**
+   * Measure a song for normalization if it is on and the song has no current
+   * measure, keep the measure on the song, and resolve to it; null when there
+   * is nothing to measure or measuring failed. Measuring is lazy, on first
+   * play or preload, because it decodes the whole file into memory.
+   */
+  const measureLoudness = useCallback(
+    (song: Song): Promise<SongLoudness | null> | null => {
+      if (!normalizationEnabled || !song.file || !needsLoudnessMeasure(song)) return null
+      const known = measuresRef.current.get(song.id)
+      if (known) return known
+
+      const measuring = LoudnessAnalyzer.analyze(song.file)
+        .then((loudness): SongLoudness => {
+          const measure = {
+            loudnessLUFS: loudness.lufs ?? undefined,
+            gainCorrection: loudness.gainCorrection,
+            truePeakDb: loudness.truePeakDb,
+          }
+          setSongs((prev) => prev.map((s) => (s.id === song.id ? { ...s, ...measure } : s)))
+          return measure
+        })
+        .catch((error: unknown) => {
+          console.warn("Loudness analysis failed; playing without a correction:", error)
+          return null
+        })
+      measuresRef.current.set(song.id, measuring)
+      return measuring
+    },
+    [normalizationEnabled, setSongs],
+  )
+
+  /** Apply a song's correction, its lift capped by its true peak (see the engine). */
+  const normalize = useCallback(
+    (song: Song) => {
+      const { gainDb, truePeakDb } = normalizationFor(song)
+      applyNormalization(gainDb, truePeakDb)
+    },
+    [applyNormalization],
+  )
+
   const selectSong = useCallback(
     async (
       song: Song,
@@ -164,8 +216,14 @@ export function usePlaybackController({
       await settlePendingPlay(playPromiseRef.current)
       if (!isCurrent()) return
 
+      // A song measured already plays at its level at once; one still being
+      // measured takes its correction as soon as the measure is in.
+      normalize(song)
+      void measureLoudness(song)?.then((measure) => {
+        if (measure && isCurrent()) normalize({ ...song, ...measure })
+      })
+
       if (expectsGapless && gaplessNextRef.current?.id === song.id) {
-        applyNormalization(song.gainCorrection ?? 0)
         gaplessNextRef.current = null
         if (swapToPreloaded()) {
           commit(song, isAutoAdvance, fromQueue)
@@ -174,23 +232,6 @@ export function usePlaybackController({
         setPendingSong(song) // the swap fell through; load it the slow way
       }
       gaplessNextRef.current = null
-
-      // Loudness is measured lazily, on first play, and only while
-      // normalization is on: decoding a whole FLAC for a correction that would
-      // not be applied is wasted memory.
-      if (normalizationEnabled && song.loudnessLUFS == null && song.file) {
-        LoudnessAnalyzer.analyze(song.file)
-          .then((loudness) => {
-            setSongs((prev) =>
-              prev.map((s) =>
-                s.id === song.id ? { ...s, loudnessLUFS: loudness.lufs, gainCorrection: loudness.gainCorrection } : s,
-              ),
-            )
-            // The listener may have moved on before the analysis finished.
-            if (isCurrent()) applyNormalization(loudness.gainCorrection)
-          })
-          .catch((error: unknown) => console.warn("Loudness analysis failed; playing without a correction:", error))
-      }
 
       const source = songSource(song)
       if (!source) {
@@ -203,7 +244,6 @@ export function usePlaybackController({
       // While something plays, blend into the new song through the idle
       // element. False means there is nothing to fade from (or crossfade is
       // off), and the song loads normally below.
-      applyNormalization(song.gainCorrection ?? 0)
       const faded = await crossfadeTo(source, abort.signal)
       if (!isCurrent()) return
       if (faded) {
@@ -245,11 +285,29 @@ export function usePlaybackController({
       }
     },
     [
-      audioRef, isPreloaded, normalizationEnabled, playPromiseRef,
-      applyNormalization, swapToPreloaded, crossfadeTo, resetGaplessState, initializeAudioContext, setIsPlaying,
-      commit, releaseOutgoingUrl, loadIntoPrimary, notifySongSelected, preloadUpcomingSongs, setCurrentSong, setSongs,
+      audioRef, isPreloaded, playPromiseRef, measureLoudness, normalize,
+      swapToPreloaded, crossfadeTo, resetGaplessState, initializeAudioContext, setIsPlaying,
+      commit, releaseOutgoingUrl, loadIntoPrimary, notifySongSelected, preloadUpcomingSongs, setCurrentSong,
     ],
   )
+
+  /**
+   * The current song's correction, kept up after the pick: a song restored
+   * from the last session, normalization turned on mid-song, and a measure
+   * landing while the song plays all come through here. While a pick is
+   * loading the pick owns the correction (selectSong), so this waits.
+   */
+  useEffect(() => {
+    if (!currentSong || pendingSong) return
+    let live = true
+    normalize(currentSong)
+    void measureLoudness(currentSong)?.then((measure) => {
+      if (measure && live) normalize({ ...currentSong, ...measure })
+    })
+    return () => {
+      live = false
+    }
+  }, [currentSong, pendingSong, normalize, measureLoudness])
 
   /**
    * Put the current song into the primary element when nothing is loaded.
@@ -357,15 +415,19 @@ export function usePlaybackController({
     void listState.current.selectSong(song, { fromQueue: true })
   }, [])
 
-  /** Preload the next song into the idle element so the change is gapless. */
+  /**
+   * Preload the next song into the idle element so the change is gapless,
+   * and measure it meanwhile, so it starts at its normalized level.
+   */
   const prepareGaplessNext = useCallback(() => {
     const next = getNextSong()
     const source = songSource(next)
     if (next && source) {
       gaplessNextRef.current = next
       preloadNextSong(source)
+      void measureLoudness(next)
     }
-  }, [getNextSong, preloadNextSong])
+  }, [getNextSong, preloadNextSong, measureLoudness])
 
   useEffect(() => {
     events.handlers.current = { ended: skipToNext, nearEnd: prepareGaplessNext }

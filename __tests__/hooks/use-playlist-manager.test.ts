@@ -424,6 +424,26 @@ describe('usePlaylistManager', () => {
       })
     })
 
+    it('takes up a loudness measure taken while it plays', () => {
+      const song = makeSong({ id: 'a', format: 'FLAC' })
+      const { result } = renderHook(() => usePlaylistManager())
+      act(() => {
+        result.current.setSongs([song])
+        result.current.setCurrentSong({ ...song, url: 'blob:a' })
+      })
+
+      act(() => {
+        result.current.setSongs([{ ...song, loudnessLUFS: -23, gainCorrection: 9, truePeakDb: -23 }])
+      })
+
+      expect(result.current.currentSong).toMatchObject({
+        url: 'blob:a',
+        loudnessLUFS: -23,
+        gainCorrection: 9,
+        truePeakDb: -23,
+      })
+    })
+
     it('stays the same object while its stream info is unchanged', () => {
       const song = makeSong({ id: 'a', format: 'FLAC', sampleRate: 44_100, bitDepth: 16, bitrate: 900 })
       const { result } = renderHook(() => usePlaylistManager())

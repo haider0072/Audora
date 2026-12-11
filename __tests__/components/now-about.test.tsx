@@ -55,6 +55,16 @@ describe("fileFacts", () => {
     expect(facts).not.toHaveProperty("Bitrate")
   })
 
+  it("shows a current loudness measure with its true peak, and hides one measured the old way", () => {
+    const measured = Object.fromEntries(fileFacts({ ...HI_RES, loudnessLUFS: -9.2, gainCorrection: -4.8, truePeakDb: 0.4 }))
+    expect(measured.Loudness).toBe("−9.2 LUFS")
+    expect(measured["True peak"]).toBe("+0.4 dBTP")
+
+    const stale = Object.fromEntries(fileFacts({ ...HI_RES, loudnessLUFS: -12.5, gainCorrection: -1.5 }))
+    expect(stale).not.toHaveProperty("Loudness")
+    expect(stale).not.toHaveProperty("True peak")
+  })
+
   it("leaves out a bitrate whose format is not known", () => {
     expect(Object.fromEntries(fileFacts({ ...HI_RES, format: undefined }))).not.toHaveProperty("Bitrate")
   })

@@ -36,8 +36,15 @@ interface AudioMetadata {
   albumArt?: string
   fileSize?: number
   format?: string
+  /** Integrated loudness, BS.1770 (lib/loudness-analyzer). */
   loudnessLUFS?: number
+  /** dB that brings the song to the normalization target. */
   gainCorrection?: number
+  /**
+   * True peak in dBTP, measured with the loudness; null for digital silence.
+   * Absent on a song measured the old way, which marks it for measuring again.
+   */
+  truePeakDb?: number | null
 }
 
 /**

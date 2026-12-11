@@ -43,6 +43,9 @@ interface StoredSong {
   albumArt?: string
   fileSize?: number
   format?: string
+  loudnessLUFS?: number
+  gainCorrection?: number
+  truePeakDb?: number | null
   fileName: string
   fileLastModified: number
   fileType: string

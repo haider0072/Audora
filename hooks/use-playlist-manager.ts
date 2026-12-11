@@ -68,12 +68,19 @@ export interface UsePlaylistManagerReturn {
   clearQueue: () => void
 }
 
-/** `song` with its list entry's stream info, or `song` itself when they already agree. */
-function withStreamInfoOf(entry: Song, song: Song): Song {
-  if (entry.sampleRate === song.sampleRate && entry.bitDepth === song.bitDepth && entry.bitrate === song.bitrate) {
-    return song
-  }
-  return { ...song, sampleRate: entry.sampleRate, bitDepth: entry.bitDepth, bitrate: entry.bitrate }
+/**
+ * What a song's list entry can learn after the song was picked: its stream
+ * info, read later from the file or the cloud index, and its loudness
+ * measure, taken on first play while normalization is on.
+ */
+const LATE_FACTS = ["sampleRate", "bitDepth", "bitrate", "loudnessLUFS", "gainCorrection", "truePeakDb"] as const
+type LateFacts = Pick<Song, (typeof LATE_FACTS)[number]>
+
+/** `song` with its list entry's late facts, or `song` itself when they already agree. */
+function withLateFactsOf(entry: Song, song: Song): Song {
+  if (LATE_FACTS.every((key) => entry[key] === song[key])) return song
+  const facts = Object.fromEntries(LATE_FACTS.map((key) => [key, entry[key]])) as LateFacts
+  return { ...song, ...facts }
 }
 
 /**
@@ -106,15 +113,15 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
   const [contextSong, setContextSong] = useState<Song | null>(null)
 
   // The current song is a copy of its list entry, taken when it was picked.
-  // Stream info can reach the list later — read from an older song's file, or
-  // from the cloud index — so whenever the list changes the copy takes it up,
+  // Stream info and a loudness measure can reach the list later (see
+  // LATE_FACTS), so whenever the list changes the copy takes them up,
   // adjusted while rendering rather than in an effect.
   const [songsSeen, setSongsSeen] = useState(songs)
   if (songs !== songsSeen) {
     setSongsSeen(songs)
     const entry = currentSong && songs.find((song) => song.id === currentSong.id)
     if (currentSong && entry) {
-      const refreshed = withStreamInfoOf(entry, currentSong)
+      const refreshed = withLateFactsOf(entry, currentSong)
       if (refreshed !== currentSong) setCurrentSong(refreshed)
     }
   }
