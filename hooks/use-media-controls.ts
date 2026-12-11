@@ -1,4 +1,6 @@
 import { useEffect } from "react"
+
+import { useMediaSessionMetadata } from "@/hooks/use-media-session-metadata"
 import type { Song } from "@/lib/song"
 
 export interface UseMediaControlsOptions {
@@ -22,7 +24,8 @@ export interface UseMediaControlsOptions {
  * Handles:
  * - Media key events (play/pause, next, previous, stop, volume)
  * - Space bar for play/pause
- * - Media Session API metadata and action handlers
+ * - Media Session API action handlers and playback state; the song and its
+ *   cover are `useMediaSessionMetadata`
  * - Extended shortcuts: Ctrl/Cmd+arrows, F7-F12 (desktop only)
  */
 export function useMediaControls(options: UseMediaControlsOptions) {
@@ -32,6 +35,8 @@ export function useMediaControls(options: UseMediaControlsOptions) {
     onVolumeAdjust, onToggleMute, onPlayFirstSong,
     enableExtendedShortcuts = false,
   } = options
+
+  useMediaSessionMetadata(currentSong)
 
   useEffect(() => {
     const handleMediaKeys = (e: KeyboardEvent) => {
@@ -138,17 +143,8 @@ export function useMediaControls(options: UseMediaControlsOptions) {
 
     document.addEventListener("keydown", handleMediaKeys, { capture: true })
 
-    // Media Session API
+    // Media Session: the actions it offers and whether it plays
     if ("mediaSession" in navigator && currentSong) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: currentSong.title || "Unknown Title",
-        artist: currentSong.artist || "Unknown Artist",
-        album: currentSong.album || "Unknown Album",
-        artwork: currentSong.albumArt
-          ? [{ src: currentSong.albumArt, sizes: "256x256", type: "image/jpeg" }]
-          : [],
-      })
-
       navigator.mediaSession.setActionHandler("play", () => {
         if (!isPlaying && currentSong) onPlayPause()
       })

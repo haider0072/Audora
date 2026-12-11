@@ -94,6 +94,52 @@ describe('AlbumArtCache', () => {
     })
   })
 
+  describe('acquireAlbumArt', () => {
+    it('gives a URL with a reference held, which keeps the entry from being removed', async () => {
+      storage.getAlbumArtBlob.mockResolvedValue(blobOfSize(10))
+
+      const url = await AlbumArtCache.acquireAlbumArt('song-1', storedArtRef('song-1'))
+      AlbumArtCache.removeCachedAlbumArt('song-1')
+
+      expect(url).toBe('blob:created')
+      expect(AlbumArtCache.getCacheStats().entryCount).toBe(1)
+      AlbumArtCache.releaseAlbumArt('song-1')
+      AlbumArtCache.removeCachedAlbumArt('song-1')
+      expect(AlbumArtCache.getCacheStats().entryCount).toBe(0)
+    })
+
+    it('gives null, not the stored reference, when the art cannot be loaded', async () => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {})
+      storage.getAlbumArtBlob.mockRejectedValue(new Error('IndexedDB unavailable'))
+
+      // The display's path hands the original back to fall back on; nothing outside the app can load it.
+      expect(await AlbumArtCache.preloadAlbumArt('song-1', storedArtRef('song-1'))).toBe(storedArtRef('song-1'))
+      expect(await AlbumArtCache.acquireAlbumArt('song-2', storedArtRef('song-2'))).toBeNull()
+      error.mockRestore()
+    })
+  })
+
+  describe('a load joined while under way', () => {
+    it('gives every caller a reference of its own, so one letting go leaves it held for the others', async () => {
+      let finish!: (blob: Blob) => void
+      storage.getAlbumArtBlob.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+
+      const first = AlbumArtCache.preloadAlbumArt('song-1', storedArtRef('song-1'))
+      const second = AlbumArtCache.acquireAlbumArt('song-1', storedArtRef('song-1'))
+      finish(blobOfSize(10))
+      expect(await first).toBe('blob:created')
+      expect(await second).toBe('blob:created')
+
+      AlbumArtCache.releaseAlbumArt('song-1')
+      AlbumArtCache.removeCachedAlbumArt('song-1')
+      expect(AlbumArtCache.getCacheStats().entryCount).toBe(1)
+
+      AlbumArtCache.releaseAlbumArt('song-1')
+      AlbumArtCache.removeCachedAlbumArt('song-1')
+      expect(AlbumArtCache.getCacheStats().entryCount).toBe(0)
+    })
+  })
+
   describe('warmAlbumArt', () => {
     it('does not hold a reference — nothing displays a warmed entry', async () => {
       storage.getAlbumArtBlob.mockResolvedValue(blobOfSize(10))
