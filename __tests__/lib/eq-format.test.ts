@@ -1,4 +1,5 @@
 import { describeHeadroom, formatDb, formatFrequency, parseDb } from "@/lib/eq-format"
+import type { EqualizerBand } from "@/lib/eq-presets"
 
 describe("formatDb", () => {
   it("signs gains to one decimal, with a true minus", () => {
@@ -37,21 +38,38 @@ describe("formatFrequency", () => {
 })
 
 describe("describeHeadroom", () => {
-  const MY_EQ = [1.5, 2, 3, 0, -1.5, -1.5, 0, 1.5, 5.8, 5.8]
+  const FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+  const bands = (gains: number[]): EqualizerBand[] =>
+    FREQUENCIES.map((frequency, i) => ({ frequency, gain: gains[i], label: `${frequency}Hz` }))
+  const MY_EQ = bands([1.5, 2, 3, 0, -1.5, -1.5, 0, 1.5, 5.8, 5.8])
 
-  it("takes the largest boost as headroom, so nothing clips", () => {
-    expect(describeHeadroom(MY_EQ, 0, false)).toBe("Headroom −5.8 dB for the largest boost · no clipping, no limiter")
+  it("takes the peak of the curve the filters play, so nothing clips", () => {
+    // The sliders top out at +5.8; between 8 and 16 kHz the curve rises to +5.9.
+    expect(describeHeadroom(MY_EQ, 0, false)).toBe("Headroom −5.9 dB for the curve's highest point · no clipping, no limiter")
   })
 
-  it("takes none when nothing is boosted", () => {
-    expect(describeHeadroom([0, -2, -1], 0, false)).toBe("No boost, so no headroom taken · no clipping, no limiter")
+  it("takes none when every band cuts", () => {
+    expect(describeHeadroom(bands(Array(10).fill(-2)), 0, false)).toBe(
+      "No boost, so no headroom taken · no clipping, no limiter",
+    )
   })
 
-  it("says normalization can take more, for a song it lifts", () => {
-    expect(describeHeadroom(MY_EQ, 0, true)).toContain("more for a song normalization lifts")
+  it("takes the little a cut's matching leaves above 0 dB, since the curve does rise there", () => {
+    // Holding 32 Hz at 0 against a −2 dB cut at 64 Hz lifts the low shelf, and under 25 Hz that shows.
+    expect(describeHeadroom(bands([0, -2, -1, 0, 0, 0, 0, 0, 0, 0]), 0, false)).toBe(
+      "Headroom −0.8 dB for the curve's highest point · no clipping, no limiter",
+    )
+  })
+
+  it("takes none for a flat equalizer", () => {
+    expect(describeHeadroom(bands(Array(10).fill(0)), 0, false)).toBe("No boost, so no headroom taken · no clipping, no limiter")
+  })
+
+  it("says normalization lifts a quiet song only as far as its peaks allow", () => {
+    expect(describeHeadroom(MY_EQ, 0, true)).toContain("a quiet song lifted only as far as its peaks allow")
   })
 
   it("says a positive preamp, on top of the headroom, can clip", () => {
-    expect(describeHeadroom(MY_EQ, 3, false)).toBe("Headroom −5.8 dB for the largest boost · the preamp's +3.0 dB can clip")
+    expect(describeHeadroom(MY_EQ, 3, false)).toBe("Headroom −5.9 dB for the curve's highest point · the preamp's +3.0 dB can clip")
   })
 })

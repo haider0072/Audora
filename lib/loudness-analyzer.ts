@@ -1,74 +1,67 @@
 /**
- * Approximate loudness analyzer: full-file RMS via OfflineAudioContext,
- * returning a pseudo-LUFS figure plus a gain correction targeting -14 LUFS.
+ * Measures a song for loudness normalization: its integrated loudness and
+ * true peak per ITU-R BS.1770-4 (`lib/loudness`), and the correction that
+ * brings it to −14 LUFS.
  *
- * NOT true ITU-R BS.1770: there is no K-weighting filter and no gating, and
- * decodeAudioData resamples to the 44.1 kHz context rate first, so the
- * numbers can differ a few dB from a reference meter. Values are only
- * compared against each other for relative track-to-track leveling, so the
- * consistent bias cancels out. The whole file is decoded into RAM
- * (~200MB+ for hi-res FLAC) — which is why analysis runs lazily on first
- * play and only while the user has normalization enabled.
+ * The browser decodes the file (off the main thread) at 44.1 kHz, the rate
+ * nearly every output runs at or near; loudness does not depend on the rate,
+ * and true peak is taken from that signal oversampled 4×. The measuring
+ * itself runs in a worker (`loudness.worker.ts`), one channel at a time.
+ *
+ * The whole file is decoded into memory, which is why a song is measured
+ * lazily, on first play, and only while normalization is on.
  */
 
+import { combineChannels, type ChannelMeasure } from "@/lib/loudness"
+import type { ChannelJob } from "@/lib/loudness.worker"
+
 const TARGET_LUFS = -14
-const MAX_GAIN_DB = 12
-const MIN_GAIN_DB = -12
+const DECODE_SAMPLE_RATE = 44100
 
 export interface LoudnessResult {
-  lufs: number
-  gainCorrection: number // dB to apply for normalization
+  /** Integrated loudness in LUFS; null for a file with nothing to measure (silence, or under 400 ms). */
+  lufs: number | null
+  /** True peak in dBTP; null for digital silence. */
+  truePeakDb: number | null
+  /** dB that brings the song to −14 LUFS; 0 when its loudness cannot be measured. */
+  gainCorrection: number
+}
+
+const roundTo = (value: number, decimals: number) => Math.round(value * 10 ** decimals) / 10 ** decimals
+
+/** Hand one channel to the worker and wait for its measure. */
+function measureInWorker(worker: Worker, job: ChannelJob): Promise<ChannelMeasure> {
+  return new Promise((resolve, reject) => {
+    worker.onmessage = (event: MessageEvent<ChannelMeasure>) => resolve(event.data)
+    worker.onerror = (event) => reject(new Error(`Loudness worker failed: ${event.message}`))
+    worker.onmessageerror = () => reject(new Error("Loudness worker sent a message that could not be read"))
+    worker.postMessage(job, [job.samples.buffer])
+  })
 }
 
 export class LoudnessAnalyzer {
-  /**
-   * Analyze a File's loudness using OfflineAudioContext.
-   * Returns LUFS measurement and gain correction clamped to [-12, +12] dB.
-   */
+  /** Measure a file. Rejects when the file cannot be decoded or measured. */
   static async analyze(file: File): Promise<LoudnessResult> {
+    const decoder = new OfflineAudioContext(1, 1, DECODE_SAMPLE_RATE)
+    const audio = await decoder.decodeAudioData(await file.arrayBuffer())
+
+    const worker = new Worker(new URL("./loudness.worker.ts", import.meta.url), { type: "module" })
+    const measures: ChannelMeasure[] = []
     try {
-      const arrayBuffer = await file.arrayBuffer()
-      const audioContext = new OfflineAudioContext(1, 1, 44100)
-      const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
-
-      const { sampleRate, numberOfChannels, length } = audioBuffer
-      const durationSeconds = length / sampleRate
-
-      // Skip very short files (< 0.5s) — unreliable measurement
-      if (durationSeconds < 0.5) {
-        return { lufs: TARGET_LUFS, gainCorrection: 0 }
+      for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+        // A copy, so the transfer leaves the decoded buffer intact; one channel in flight at a time.
+        const samples = audio.getChannelData(channel).slice()
+        measures.push(await measureInWorker(worker, { samples, sampleRate: audio.sampleRate }))
       }
+    } finally {
+      worker.terminate()
+    }
 
-      // ITU-R BS.1770 simplified: compute mean square over all channels
-      let sumSquares = 0
-      let totalSamples = 0
-
-      for (let ch = 0; ch < numberOfChannels; ch++) {
-        const channelData = audioBuffer.getChannelData(ch)
-        for (let i = 0; i < channelData.length; i++) {
-          sumSquares += channelData[i] * channelData[i]
-        }
-        totalSamples += channelData.length
-      }
-
-      const meanSquare = sumSquares / totalSamples
-
-      // Avoid log(0)
-      if (meanSquare < 1e-10) {
-        return { lufs: -70, gainCorrection: MAX_GAIN_DB }
-      }
-
-      // LUFS ≈ -0.691 + 10 * log10(mean_square)
-      const lufs = -0.691 + 10 * Math.log10(meanSquare)
-
-      // Gain correction: how many dB to reach target
-      const rawCorrection = TARGET_LUFS - lufs
-      const gainCorrection = Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, rawCorrection))
-
-      return { lufs: Math.round(lufs * 10) / 10, gainCorrection: Math.round(gainCorrection * 10) / 10 }
-    } catch (error) {
-      console.error("Loudness analysis failed:", error)
-      return { lufs: TARGET_LUFS, gainCorrection: 0 }
+    const { integratedLufs, truePeak } = combineChannels(measures, audio.sampleRate)
+    return {
+      lufs: integratedLufs === null ? null : roundTo(integratedLufs, 1),
+      truePeakDb: truePeak > 0 ? roundTo(20 * Math.log10(truePeak), 2) : null,
+      gainCorrection: integratedLufs === null ? 0 : roundTo(TARGET_LUFS - integratedLufs, 1),
     }
   }
 }

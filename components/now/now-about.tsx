@@ -10,6 +10,8 @@ import { useArtistInfo, useSongInsights } from "@/hooks/use-song-info"
 import { formatKilobits, formatKilohertz, qualityOf } from "@/lib/audio-quality"
 import type { Song } from "@/lib/song"
 import type { SpotifyResult } from "@/lib/spotify-service"
+import { formatDb } from "@/lib/eq-format"
+import { needsLoudnessMeasure } from "@/lib/normalization"
 import { formatBytes } from "@/lib/storage-quota"
 import { formatCompact, formatTime } from "@/lib/utils"
 
@@ -44,7 +46,9 @@ export function fileFacts(song: Song): [label: string, value: string][] {
     ["Bitrate", (tier === "hi-res" || tier === "lossless") && song.bitrate ? formatKilobits(song.bitrate) : undefined],
     ["Length", song.duration ? formatTime(song.duration) : undefined],
     ["Size", size ? formatBytes(size) : undefined],
-    ["Loudness", song.loudnessLUFS !== undefined ? `${song.loudnessLUFS.toFixed(1)} LUFS` : undefined],
+    // Only a measure taken the current way (BS.1770); an older one is due again.
+    ["Loudness", !needsLoudnessMeasure(song) && song.loudnessLUFS !== undefined ? `${formatDb(song.loudnessLUFS)} LUFS` : undefined],
+    ["True peak", typeof song.truePeakDb === "number" ? `${formatDb(song.truePeakDb)} dBTP` : undefined],
     ["Composer", song.composer],
     ["Lyricist", song.lyricist],
     ["Album artist", song.albumArtist && song.albumArtist !== song.artist ? song.albumArtist : undefined],

@@ -1,6 +1,6 @@
 import { useRef, useState, useCallback, useEffect } from "react"
 import type { EqualizerBand } from "@/lib/eq-presets"
-import { PEAKING_Q } from "@/hooks/use-equalizer-manager"
+import { designEq, eqFilterSpecs } from "@/lib/eq-design"
 import { cancelRamps, dbToGain, rampToValue, volumeToGain } from "@/lib/audio-params"
 import { setPlaybackTime } from "@/lib/playback-time-store"
 import { createMediaUrl, releaseMediaUrl, type PlayableSource } from "@/lib/media-source"
@@ -46,14 +46,12 @@ export interface UseAudioEngineReturn {
   duration: number
   volume: number[]
   isMuted: boolean
-  filterNodes: BiquadFilterNode[]
 
   // Actions
   setIsPlaying: (playing: boolean) => void
   setDuration: (duration: number) => void
   setVolume: (volume: number[]) => void
   setIsMuted: (muted: boolean) => void
-  setFilterNodes: (nodes: BiquadFilterNode[]) => void
 
   // Methods
   initializeAudioContext: () => void
@@ -63,7 +61,12 @@ export interface UseAudioEngineReturn {
   changeVolume: (value: number[]) => void
   toggleMute: () => void
   adjustVolume: (delta: number) => void
-  applyNormalization: (dbCorrection: number) => void
+  /**
+   * Set the current song's loudness correction in dB, and its true peak in
+   * dBTP when it has been measured. A lift stops where the song's own true
+   * peak would reach 0 dBTP; with no peak known, a song is never lifted.
+   */
+  applyNormalization: (dbCorrection: number, truePeakDb?: number) => void
   setNormalizationEnabled: (enabled: boolean) => void
   setPreamp: (db: number) => void
 
@@ -124,9 +127,10 @@ for (let i = 0; i < CROSSFADE_CURVE_POINTS; i++) {
  * Transparency contract: with a flat EQ, normalization off, and volume at
  * 100%, every gain in the chain is exactly 1.0 and the biquads are identity —
  * the browser's decoded PCM reaches the DAC untouched. There is deliberately
- * no compressor/limiter in the path; clipping from EQ boosts or normalization
- * is prevented by `updateGainStructure`'s auto-headroom pre-attenuation
- * instead of dynamic processing.
+ * no compressor/limiter in the path. The filters play the curve the sliders
+ * draw (`lib/eq-design`), and clipping is prevented by gain alone: the
+ * auto-headroom takes off the peak of that curve, and normalization lifts a
+ * song no further than its own true peak allows (`updateGainStructure`).
  *
  * When secondaryAudioRef is not provided, falls back to single-source mode.
  */
@@ -152,8 +156,12 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
   // Gain-structure refs (dB domain). Effective pre-EQ gain is
   // preampDb + auto-headroom; see updateGainStructure.
   const preampDbRef = useRef(0)
-  const eqMaxBoostRef = useRef(0)
+  /** Highest point of the equalizer's real response, from `designEq`. */
+  const eqPeakDbRef = useRef(0)
+  /** The current song's loudness correction, as measured. */
   const normDbRef = useRef(0)
+  /** The most the current song may be lifted before its true peak reaches 0 dBTP. */
+  const normLiftCeilingDbRef = useRef(0)
   const normalizationEnabledRef = useRef(false)
 
   // Gapless refs
@@ -188,7 +196,6 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
   const [volume, setVolume] = useState([80])
   const [isMuted, setIsMuted] = useState(false)
   const volumeBeforeMuteRef = useRef(80)
-  const [filterNodes, setFilterNodes] = useState<BiquadFilterNode[]>([])
   const [isPreloaded, setIsPreloaded] = useState(false)
   const filterNodesRef = useRef<BiquadFilterNode[]>([])
 
@@ -247,11 +254,15 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
   /**
    * Recompute the static gain structure (preamp + normalization nodes).
    *
-   * Auto-headroom: the pre-EQ gain is reduced by the total possible boost
-   * (max positive EQ band gain + positive normalization correction) so that
-   * full-scale material can never exceed 0 dBFS at the destination. The Web
-   * Audio graph is float32 throughout and only clamps at the DAC, so a single
-   * compensation point is sufficient — no limiter/compressor needed.
+   * Auto-headroom: the pre-EQ gain comes down by the peak of the equalizer's
+   * real response, so the most the filters can raise any frequency is
+   * cancelled before they raise it. Normalization needs no headroom of its
+   * own: its lift stops where the song's true peak would reach 0 dBTP, and a
+   * cut never needs any. That bounds every frequency at full scale; only a
+   * sharp transient, whose parts the filters shift in phase against each
+   * other, can still sum a fraction of a dB past it, as on any equalizer
+   * without a limiter. The Web Audio graph is float throughout and only
+   * clamps at the DAC, so one compensation point is enough.
    *
    * The manual preamp is applied on top and may be positive; that is an
    * explicit user override and is not headroom-compensated.
@@ -259,8 +270,8 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
   const updateGainStructure = useCallback(() => {
     const ctx = audioContextRef.current
     if (!ctx) return
-    const normDb = normalizationEnabledRef.current ? normDbRef.current : 0
-    const headroomDb = -(Math.max(0, eqMaxBoostRef.current) + Math.max(0, normDb))
+    const normDb = normalizationEnabledRef.current ? Math.min(normDbRef.current, normLiftCeilingDbRef.current) : 0
+    const headroomDb = -Math.max(0, eqPeakDbRef.current)
     if (preampGainRef.current) {
       rampToValue(preampGainRef.current.gain, ctx, dbToGain(preampDbRef.current + headroomDb))
     }
@@ -269,9 +280,18 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
     }
   }, [])
 
-  // Track the largest positive EQ band gain for auto-headroom.
+  /**
+   * The filters follow the equalizer state, whatever set it: a slider, a
+   * preset, or a restored session. Every filter moves on each change, since
+   * matching the sliders spreads one band's move across its neighbours.
+   */
   useEffect(() => {
-    eqMaxBoostRef.current = equalizerBands.reduce((max, band) => Math.max(max, band.gain), 0)
+    const ctx = audioContextRef.current
+    const filters = filterNodesRef.current
+    if (!ctx || filters.length !== equalizerBands.length) return
+    const design = designEq(equalizerBands, ctx.sampleRate)
+    filters.forEach((filter, index) => rampToValue(filter.gain, ctx, design.filterGains[index]))
+    eqPeakDbRef.current = design.peakDb
     updateGainStructure()
   }, [equalizerBands, updateGainStructure])
 
@@ -338,16 +358,19 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
         secondarySource.connect(secondaryMixGain)
       }
 
-      // Create equalizer filter nodes
-      const filters = equalizerBands.map((band, index) => {
+      // Equalizer filters, at the gains that play the sliders' curve
+      // (lib/eq-design). The context's own rate matters: the same gains
+      // shape a slightly different curve at 44.1 and 48 kHz.
+      const design = designEq(equalizerBands, ctx.sampleRate)
+      const specs = eqFilterSpecs(equalizerBands.map((band) => band.frequency))
+      const filters = specs.map((spec, index) => {
         const filter = ctx.createBiquadFilter()
-        filter.type = index === 0 ? "lowshelf" : index === equalizerBands.length - 1 ? "highshelf" : "peaking"
-        if (filter.type === "peaking") filter.Q.value = PEAKING_Q
-        filter.frequency.value = band.frequency
-        filter.gain.value = band.gain
+        filter.type = spec.type
+        filter.frequency.value = spec.frequency
+        if (spec.Q !== undefined) filter.Q.value = spec.Q
+        filter.gain.value = design.filterGains[index]
         return filter
       })
-      setFilterNodes(filters)
       filterNodesRef.current = filters
 
       // Connect graph: mixGains → preamp → filters → normGain → userGain → analyser → dest
@@ -374,7 +397,7 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
       analyser.connect(ctx.destination)
 
       // Seed preamp/normalization from current settings (auto-headroom included)
-      eqMaxBoostRef.current = equalizerBands.reduce((max, band) => Math.max(max, band.gain), 0)
+      eqPeakDbRef.current = design.peakDb
       updateGainStructure()
     }
   }, [equalizerBands, audioRef, secondaryAudioRef, updateGainStructure])
@@ -828,11 +851,13 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
 
   /**
    * Set the loudness-normalization gain correction (in dB) for the current
-   * song. Only takes effect while normalization is enabled; the engine keeps
-   * the last value so toggling normalization on applies it immediately.
+   * song, and its measured true peak. Only takes effect while normalization
+   * is enabled; the engine keeps the last value so toggling normalization on
+   * applies it immediately.
    */
-  const applyNormalization = useCallback((dbCorrection: number) => {
+  const applyNormalization = useCallback((dbCorrection: number, truePeakDb?: number) => {
     normDbRef.current = dbCorrection
+    normLiftCeilingDbRef.current = truePeakDb === undefined ? 0 : Math.max(0, -truePeakDb)
     updateGainStructure()
   }, [updateGainStructure])
 
@@ -1013,14 +1038,12 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
     duration,
     volume,
     isMuted,
-    filterNodes,
 
     // Actions
     setIsPlaying,
     setDuration,
     setVolume,
     setIsMuted,
-    setFilterNodes,
 
     // Methods
     initializeAudioContext,
