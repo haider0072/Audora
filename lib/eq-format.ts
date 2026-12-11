@@ -1,7 +1,8 @@
 /** The equalizer's values as the Sound sheet sets them: decibels, frequencies, and the headroom they take. */
 
 import { designEq } from "@/lib/eq-design"
-import type { EqualizerBand } from "@/lib/eq-presets"
+import { isFlat, type EqualizerBand } from "@/lib/eq-presets"
+import { NORMALIZATION_TARGET_LUFS } from "@/lib/normalization"
 
 const MINUS = "−"
 
@@ -33,19 +34,30 @@ export function formatFrequency(hz: number): string {
  */
 const DESCRIBED_SAMPLE_RATE = 48000
 
+/** The loudness normalization brings songs to, as the Sound panel names it. */
+export const NORMALIZATION_TARGET_LABEL = `${formatDb(NORMALIZATION_TARGET_LUFS)} LUFS`
+
 /**
- * What the engine does to keep the equalizer from clipping, in a line: it
- * turns the signal down before the equalizer by the highest point of the
- * curve the filters play, and normalization lifts a quiet song no further
- * than its own peaks allow (hooks/use-audio-engine.ts,
- * `updateGainStructure`). The preamp is applied on top of that, so a
- * positive one is the one thing that can still clip.
+ * What the engine does to keep the equalizer from clipping, in a line
+ * (hooks/use-audio-engine.ts, `updateGainStructure`):
+ * - Normalization off: it turns the signal down before the equalizer by the
+ *   highest point of the curve the filters play.
+ * - Normalization on: it measures each song through the curve and sets one
+ *   gain that brings it to the target as far as its true peak allows, so
+ *   the curve takes no headroom of its own.
+ * The preamp is applied on top of either, so a positive one is the one thing
+ * that can still clip.
  */
 export function describeHeadroom(bands: readonly EqualizerBand[], preampDb: number, normalization: boolean): string {
-  // In the tenths the panel shows: a peak that rounds to 0.0 takes no headroom worth naming.
-  const peak = Math.round(designEq(bands, DESCRIBED_SAMPLE_RATE).peakDb * 10) / 10
-  const parts = [peak > 0 ? `Headroom ${formatDb(-peak)} dB for the curve's highest point` : "No boost, so no headroom taken"]
-  if (normalization) parts.push("a quiet song lifted only as far as its peaks allow")
+  const parts: string[] = []
+  if (normalization) {
+    const measured = isFlat(bands) ? "Each song" : "Each song measured through this curve, then"
+    parts.push(`${measured} brought to ${NORMALIZATION_TARGET_LABEL} as far as its peaks allow`)
+  } else {
+    // In the tenths the panel shows: a peak that rounds to 0.0 takes no headroom worth naming.
+    const peak = Math.round(designEq(bands, DESCRIBED_SAMPLE_RATE).peakDb * 10) / 10
+    parts.push(peak > 0 ? `Headroom ${formatDb(-peak)} dB for the curve's highest point` : "No boost, so no headroom taken")
+  }
   parts.push(preampDb > 0 ? `the preamp's ${formatDb(preampDb)} dB can clip` : "no clipping, no limiter")
   return parts.join(" · ")
 }

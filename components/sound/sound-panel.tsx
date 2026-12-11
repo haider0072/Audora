@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import { ChoiceGroup, type Choice } from "@/components/choice-group"
 import { LedSwitch } from "@/components/led-switch"
 import { CenterFader } from "@/components/sound/center-fader"
-import { describeHeadroom, formatDb, formatFrequency, parseDb } from "@/lib/eq-format"
+import { describeHeadroom, formatDb, formatFrequency, NORMALIZATION_TARGET_LABEL, parseDb } from "@/lib/eq-format"
 import { clampGain, EQ_GAIN_LIMIT, type EqPreset, type EqualizerBand } from "@/lib/eq-presets"
 
 export interface SoundPanelProps {
@@ -233,7 +233,7 @@ export function SoundPanel({
           />
         </div>
         <p id={`${ids}-norm-hint`} className="surface-hint">
-          Evens out songs mastered louder or softer, to −14 LUFS. Off plays every file exactly as it was mastered.
+          Evens out songs mastered louder or softer, to {NORMALIZATION_TARGET_LABEL}. Off plays every file exactly as it was mastered.
         </p>
       </section>
 
