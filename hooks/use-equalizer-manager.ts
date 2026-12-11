@@ -1,11 +1,8 @@
 import { useState, useCallback } from "react"
-import { rampToValue } from "@/lib/audio-params"
 import type { EqualizerBand } from "@/lib/eq-presets"
 
 export interface UseEqualizerManagerOptions {
-  equalizerBands: EqualizerBand[]
   setEqualizerBands: React.Dispatch<React.SetStateAction<EqualizerBand[]>>
-  filterNodes: BiquadFilterNode[]
 }
 
 export interface UseEqualizerManagerReturn {
@@ -15,15 +12,6 @@ export interface UseEqualizerManagerReturn {
   applyBands: (gains: number[]) => void
   resetEqualizer: () => void
 }
-
-/**
- * Q for the peaking bands. The 10 bands are spaced one octave apart
- * (32…16k), and Q = √2 ≈ 1.41 gives each peaking filter a one-octave
- * bandwidth — the standard for graphic octave EQs, so adjacent bands meet
- * without gaps or excessive overlap. The shelf endpoints (32 Hz / 16 kHz)
- * ignore Q by spec.
- */
-export const PEAKING_Q = 1.41
 
 export const DEFAULT_EQUALIZER_BANDS: EqualizerBand[] = [
   { frequency: 32, gain: 0, label: "32Hz" },
@@ -39,22 +27,18 @@ export const DEFAULT_EQUALIZER_BANDS: EqualizerBand[] = [
 ]
 
 /**
- * Custom hook for managing equalizer state and filter updates
+ * Custom hook for the equalizer's state.
  *
- * Handles:
- * - Filter node gain updates (ramped — direct value writes cause zipper noise)
- * - Applying a full set of band gains at once (presets)
- * - Equalizer UI visibility
- * - Reset functionality
+ * It only changes the bands. The audio engine follows them into the filter
+ * graph (`useAudioEngine`), where one band's move is spread across the
+ * filters so the curve heard is the curve the sliders draw.
  */
 export function useEqualizerManager(options: UseEqualizerManagerOptions): UseEqualizerManagerReturn {
-  const { equalizerBands, setEqualizerBands, filterNodes } = options
+  const { setEqualizerBands } = options
 
   const [showEqualizer, setShowEqualizer] = useState(false)
 
-  /**
-   * Update a specific equalizer band and apply to filter node
-   */
+  /** Set one band's gain. */
   const updateBand = useCallback(
     (index: number, gain: number) => {
       setEqualizerBands((prev) => {
@@ -62,44 +46,24 @@ export function useEqualizerManager(options: UseEqualizerManagerOptions): UseEqu
         newBands[index] = { ...newBands[index], gain }
         return newBands
       })
-
-      // Update the corresponding Web Audio API filter node (not React state).
-      const filter = filterNodes[index]
-      if (filter) {
-        rampToValue(filter.gain, filter.context, gain)
-      }
     },
-    [setEqualizerBands, filterNodes]
+    [setEqualizerBands]
   )
 
-  /**
-   * Apply a full set of band gains at once (used by presets)
-   */
+  /** Set every band at once (used by presets). */
   const applyBands = useCallback(
     (gains: number[]) => {
       setEqualizerBands((prev) =>
         prev.map((band, index) => (gains[index] != null ? { ...band, gain: gains[index] } : band))
       )
-
-      filterNodes.forEach((filter, index) => {
-        if (gains[index] != null) {
-          rampToValue(filter.gain, filter.context, gains[index])
-        }
-      })
     },
-    [setEqualizerBands, filterNodes]
+    [setEqualizerBands]
   )
 
-  /**
-   * Reset all equalizer bands to 0 gain
-   */
+  /** Reset all bands to 0 dB. */
   const resetEqualizer = useCallback(() => {
     setEqualizerBands((prev) => prev.map((band) => ({ ...band, gain: 0 })))
-
-    filterNodes.forEach((filter) => {
-      rampToValue(filter.gain, filter.context, 0)
-    })
-  }, [setEqualizerBands, filterNodes])
+  }, [setEqualizerBands])
 
   return {
     showEqualizer,

@@ -1,5 +1,8 @@
 /** The equalizer's values as the Sound sheet sets them: decibels, frequencies, and the headroom they take. */
 
+import { designEq } from "@/lib/eq-design"
+import type { EqualizerBand } from "@/lib/eq-presets"
+
 const MINUS = "−"
 
 /** A gain in dB to one decimal, signed the way audio gear marks it: +1.5, −1.5, 0.0. */
@@ -24,16 +27,25 @@ export function formatFrequency(hz: number): string {
 }
 
 /**
+ * The sample rate the Sound panel describes the headroom at. The engine
+ * designs at the device's own rate; between 44.1, 48 and 96 kHz the curve's
+ * peak moves by hundredths of a dB, under the tenth the panel shows.
+ */
+const DESCRIBED_SAMPLE_RATE = 48000
+
+/**
  * What the engine does to keep the equalizer from clipping, in a line: it
- * turns the signal down before the equalizer by the largest boost, and by
- * the lift normalization gives a quiet song (hooks/use-audio-engine.ts,
+ * turns the signal down before the equalizer by the highest point of the
+ * curve the filters play, and normalization lifts a quiet song no further
+ * than its own peaks allow (hooks/use-audio-engine.ts,
  * `updateGainStructure`). The preamp is applied on top of that, so a
  * positive one is the one thing that can still clip.
  */
-export function describeHeadroom(gains: readonly number[], preampDb: number, normalization: boolean): string {
-  const boost = Math.max(0, ...gains)
-  const parts = [boost > 0 ? `Headroom ${formatDb(-boost)} dB for the largest boost` : "No boost, so no headroom taken"]
-  if (normalization) parts.push("more for a song normalization lifts")
+export function describeHeadroom(bands: readonly EqualizerBand[], preampDb: number, normalization: boolean): string {
+  // In the tenths the panel shows: a peak that rounds to 0.0 takes no headroom worth naming.
+  const peak = Math.round(designEq(bands, DESCRIBED_SAMPLE_RATE).peakDb * 10) / 10
+  const parts = [peak > 0 ? `Headroom ${formatDb(-peak)} dB for the curve's highest point` : "No boost, so no headroom taken"]
+  if (normalization) parts.push("a quiet song lifted only as far as its peaks allow")
   parts.push(preampDb > 0 ? `the preamp's ${formatDb(preampDb)} dB can clip` : "no clipping, no limiter")
   return parts.join(" · ")
 }

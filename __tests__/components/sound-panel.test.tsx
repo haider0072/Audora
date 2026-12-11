@@ -130,8 +130,9 @@ describe("SoundPanel", () => {
     expect(props.onNormalizationChange).toHaveBeenCalledWith(true)
   })
 
-  it("says how much headroom the largest boost takes", () => {
+  it("says how much headroom the curve's highest point takes", () => {
     renderPanel()
-    expect(screen.getByText(/Headroom −5\.8 dB for the largest boost/)).toBeInTheDocument()
+    // My EQ's sliders top out at +5.8; the curve the filters play peaks at +5.9.
+    expect(screen.getByText(/Headroom −5\.9 dB for the curve's highest point/)).toBeInTheDocument()
   })
 })

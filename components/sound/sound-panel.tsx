@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react"
 
 import { ChoiceGroup, type Choice } from "@/components/choice-group"
 import { LedSwitch } from "@/components/led-switch"
@@ -112,6 +112,12 @@ export function SoundPanel({
   const activePreset = presets.find((preset) => preset.id === activePresetId)
   const ownActive = activePreset && !activePreset.builtIn ? activePreset : undefined
   const choices: Choice<string>[] = presets.map((preset) => ({ value: preset.id, label: preset.name }))
+  // Designing the filters to read the curve's peak is a few milliseconds of
+  // math; a fader drag re-renders far more often than the bands change.
+  const headroom = useMemo(
+    () => describeHeadroom(bands, preampDb, normalizationEnabled),
+    [bands, preampDb, normalizationEnabled],
+  )
 
   useEffect(() => {
     if (saving || !formClosed.current) return
@@ -231,13 +237,7 @@ export function SoundPanel({
         </p>
       </section>
 
-      <p className="surface-status type-data">
-        {describeHeadroom(
-          bands.map((band) => band.gain),
-          preampDb,
-          normalizationEnabled,
-        )}
-      </p>
+      <p className="surface-status type-data">{headroom}</p>
     </div>
   )
 }

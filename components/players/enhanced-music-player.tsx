@@ -126,7 +126,7 @@ export default function EnhancedMusicPlayer() {
   const {
     isPlaying, setIsPlaying,
     duration, setDuration, volume, isMuted,
-    filterNodes, audioContextRef,
+    audioContextRef,
     pause, seek,
     changeVolume, toggleMute, adjustVolume,
     setNormalizationEnabled: engineSetNormalizationEnabled,
@@ -237,7 +237,7 @@ export default function EnhancedMusicPlayer() {
   const {
     showEqualizer, setShowEqualizer,
     updateBand: updateEqualizerBand, applyBands, resetEqualizer,
-  } = useEqualizerManager({ equalizerBands, setEqualizerBands, filterNodes })
+  } = useEqualizerManager({ setEqualizerBands })
 
   // Keep the engine's normalization/preamp in sync with player state
   // (the engine gates the actual gain by these — see updateGainStructure).
