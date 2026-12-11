@@ -4,6 +4,7 @@ import {
   EQ_BAND_COUNT,
   EQ_GAIN_LIMIT,
   getAllPresets,
+  isFlat,
   isValidPreset,
 } from '@/lib/eq-presets'
 
@@ -25,6 +26,12 @@ describe('eq-presets', () => {
     expect(clampGain(15)).toBe(12)
     expect(clampGain(-15)).toBe(-12)
     expect(clampGain(-3.5)).toBe(-3.5)
+  })
+
+  it('isFlat holds only while every band sits at 0 dB', () => {
+    const bands = [32, 64, 125].map((frequency) => ({ frequency, gain: 0, label: '' }))
+    expect(isFlat(bands)).toBe(true)
+    expect(isFlat(bands.map((band, i) => (i === 2 ? { ...band, gain: -0.5 } : band)))).toBe(false)
   })
 
   it('built-in preset ids are unique', () => {

@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { channelWeights, kWeightingFilters, measureLoudness } from "@/lib/loudness"
+import { channelWeights, filterSamples, kWeightingFilters, measureLoudness, type Biquad } from "@/lib/loudness"
 
 const toDb = (amplitude: number) => 20 * Math.log10(amplitude)
 const fromDb = (db: number) => Math.pow(10, db / 20)
@@ -43,6 +43,29 @@ describe("kWeightingFilters", () => {
     expect([highPass.b0, highPass.b1, highPass.b2]).toEqual([1, -2, 1])
     expect(highPass.a1).toBeCloseTo(-1.99004745483398, 10)
     expect(highPass.a2).toBeCloseTo(0.99007225036621, 10)
+  })
+})
+
+describe("filterSamples", () => {
+  const impulse = Float32Array.from({ length: 4 }, (_, i) => (i === 0 ? 1 : 0))
+  const biquad: Biquad = { b0: 0.5, b1: 0.25, b2: 0.125, a1: -0.5, a2: 0.25 }
+
+  it("leaves samples as they are with no filters", () => {
+    const samples = Float32Array.from([0.1, -0.2, 0.3])
+    expect(Array.from(filterSamples(samples, []))).toEqual(Array.from(samples))
+  })
+
+  it("runs a biquad in direct form I", () => {
+    // y[n] = b0 x[n] + b1 x[n−1] + b2 x[n−2] − a1 y[n−1] − a2 y[n−2]
+    expect(Array.from(filterSamples(impulse, [biquad]))).toEqual([0.5, 0.5, 0.25, 0])
+  })
+
+  it("runs a chain as one filter after the other", () => {
+    const samples = sine(0.05, 440, 0.5, 48000)
+    const once = filterSamples(samples, [biquad])
+    const chained = filterSamples(samples, [biquad, biquad])
+    const twice = filterSamples(once, [biquad])
+    chained.forEach((value, i) => expect(value).toBeCloseTo(twice[i], 6))
   })
 })
 

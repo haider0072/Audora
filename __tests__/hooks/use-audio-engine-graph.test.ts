@@ -5,6 +5,7 @@ import { DEFAULT_EQUALIZER_BANDS } from "@/hooks/use-equalizer-manager"
 import { dbToGain } from "@/lib/audio-params"
 import { designEq, eqFilterSpecs } from "@/lib/eq-design"
 import { BUILT_IN_PRESETS, type EqualizerBand } from "@/lib/eq-presets"
+import { equalizerKey } from "@/lib/normalization"
 
 /**
  * A stand-in AudioContext that records the graph the engine builds. Each
@@ -171,10 +172,12 @@ describe("the engine's equalizer graph", () => {
 })
 
 describe("the engine's loudness normalization", () => {
+  const source = (gainDb: number, truePeakDb?: number) => ({ source: { gainDb, truePeakDb } })
+
   it("does nothing while it is off", () => {
     const { result, normalization } = renderGraph(DEFAULT_EQUALIZER_BANDS)
 
-    act(() => result.current.applyNormalization(6, -10))
+    act(() => result.current.applyNormalization(source(6, -10)))
 
     expect(normalization.gain.value).toBe(1)
   })
@@ -183,7 +186,7 @@ describe("the engine's loudness normalization", () => {
     const { result, normalization, preamp } = renderGraph(DEFAULT_EQUALIZER_BANDS)
 
     act(() => result.current.setNormalizationEnabled(true))
-    act(() => result.current.applyNormalization(6, -3.5))
+    act(() => result.current.applyNormalization(source(6, -3.5)))
 
     expect(normalization.gain.value).toBeCloseTo(dbToGain(3.5), 9)
     expect(preamp.gain.value).toBe(1)
@@ -193,7 +196,7 @@ describe("the engine's loudness normalization", () => {
     const { result, normalization } = renderGraph(DEFAULT_EQUALIZER_BANDS)
 
     act(() => result.current.setNormalizationEnabled(true))
-    act(() => result.current.applyNormalization(4, -9))
+    act(() => result.current.applyNormalization(source(4, -9)))
 
     expect(normalization.gain.value).toBeCloseTo(dbToGain(4), 9)
   })
@@ -202,10 +205,102 @@ describe("the engine's loudness normalization", () => {
     const { result, normalization } = renderGraph(DEFAULT_EQUALIZER_BANDS)
 
     act(() => result.current.setNormalizationEnabled(true))
-    act(() => result.current.applyNormalization(6))
+    act(() => result.current.applyNormalization(source(6)))
     expect(normalization.gain.value).toBe(1)
 
-    act(() => result.current.applyNormalization(-4.5, 0.8))
+    act(() => result.current.applyNormalization(source(-4.5, 0.8)))
     expect(normalization.gain.value).toBeCloseTo(dbToGain(-4.5), 9)
+  })
+
+  it("turns a song whose peaks are over 0 dBTP down at least that far", () => {
+    const { result, normalization } = renderGraph(DEFAULT_EQUALIZER_BANDS)
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() => result.current.applyNormalization(source(1, 0.8)))
+
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(-0.8), 9)
+  })
+
+  it("with the song measured through the curve that plays, takes no headroom and brings it to the target", () => {
+    const { result, normalization, preamp } = renderGraph(bandsAt(MY_EQ))
+    const eqKey = equalizerKey(bandsAt(MY_EQ), RATE)!
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() =>
+      result.current.applyNormalization({
+        source: { gainDb: -5.5, truePeakDb: 0.8 },
+        equalized: { gainDb: -7.2, truePeakDb: 6.0, eqKey },
+      }),
+    )
+
+    expect(preamp.gain.value).toBe(1)
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(-7.2), 9)
+  })
+
+  it("caps the equalized gain where the equalized true peak reaches 0 dBTP", () => {
+    const { result, normalization } = renderGraph(bandsAt(MY_EQ))
+    const eqKey = equalizerKey(bandsAt(MY_EQ), RATE)!
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() => result.current.applyNormalization({ equalized: { gainDb: 3, truePeakDb: -1.5, eqKey } }))
+
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(1.5), 9)
+  })
+
+  it("works from the source and the curve's headroom while the song has no measure through this curve", () => {
+    const { result, normalization, preamp } = renderGraph(bandsAt(MY_EQ))
+    const { peakDb } = designEq(bandsAt(MY_EQ), RATE)
+    const otherCurve = equalizerKey(bandsAt([6, 0, 0, 0, 0, 0, 0, 0, 0, 0]), RATE)!
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() =>
+      result.current.applyNormalization({
+        source: { gainDb: -5.5, truePeakDb: 0.8 },
+        equalized: { gainDb: -7.2, truePeakDb: 6.0, eqKey: otherCurve },
+      }),
+    )
+
+    expect(preamp.gain.value).toBeCloseTo(dbToGain(-peakDb), 9)
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(-5.5), 9)
+  })
+
+  it("falls back to the curve's headroom the moment the curve changes away from the measured one", () => {
+    const { result, rerender, normalization, preamp } = renderGraph(bandsAt(MY_EQ))
+    const eqKey = equalizerKey(bandsAt(MY_EQ), RATE)!
+    const bass = BUILT_IN_PRESETS.find((preset) => preset.id === "bass-boost")!.gains
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() =>
+      result.current.applyNormalization({
+        source: { gainDb: -5.5, truePeakDb: 0.8 },
+        equalized: { gainDb: -7.2, truePeakDb: 6.0, eqKey },
+      }),
+    )
+    rerender({ bands: bandsAt(bass) })
+
+    expect(preamp.gain.value).toBeCloseTo(dbToGain(-designEq(bandsAt(bass), RATE).peakDb), 9)
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(-5.5), 9)
+  })
+
+  it("uses the source measure as it is for a flat equalizer, whatever curve it was once measured through", () => {
+    const { result, normalization, preamp } = renderGraph(DEFAULT_EQUALIZER_BANDS)
+    const myEq = equalizerKey(bandsAt(MY_EQ), RATE)!
+
+    act(() => result.current.setNormalizationEnabled(true))
+    act(() =>
+      result.current.applyNormalization({
+        source: { gainDb: -5.5, truePeakDb: 0.8 },
+        equalized: { gainDb: -7.2, truePeakDb: 6.0, eqKey: myEq },
+      }),
+    )
+
+    expect(preamp.gain.value).toBe(1)
+    expect(normalization.gain.value).toBeCloseTo(dbToGain(-5.5), 9)
+  })
+
+  it("reports the output's sample rate once the context exists", () => {
+    const { result } = renderGraph(DEFAULT_EQUALIZER_BANDS)
+
+    expect(result.current.sampleRate).toBe(RATE)
   })
 })

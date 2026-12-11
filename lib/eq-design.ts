@@ -31,6 +31,7 @@
  */
 
 import type { EqualizerBand } from "@/lib/eq-presets"
+import type { Biquad } from "@/lib/loudness"
 
 /**
  * Q of the peaking bands. The bands sit an octave apart; Q = 1 is a little
@@ -288,4 +289,19 @@ export function designEq(bands: readonly EqualizerBand[], sampleRate: number): E
 
   const filterGains = withShelves(peaking)
   return { filterGains, peakDb: responsePeakDb(bankCoefficients(specs, filterGains, sampleRate), sampleRate) }
+}
+
+/**
+ * The designed bank as normalized biquads, for running the equalizer over
+ * samples outside Web Audio, as when a song is measured the way it is
+ * heard. Filters at 0 dB are identities and are left out.
+ */
+export function eqBiquads(bands: readonly EqualizerBand[], sampleRate: number): Biquad[] {
+  const specs = eqFilterSpecs(bands.map((band) => band.frequency))
+  const { filterGains } = designEq(bands, sampleRate)
+  return specs.flatMap((spec, index) => {
+    if (filterGains[index] === 0) return []
+    const [b0, b1, b2, a0, a1, a2] = coefficients(spec, filterGains[index], sampleRate)
+    return [{ b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }]
+  })
 }

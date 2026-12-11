@@ -214,6 +214,7 @@ export default function MobileMusicPlayer() {
     engine,
     playlist,
     normalizationEnabled,
+    equalizerBands,
     preloadUpcomingSongs,
     isFollowingRef,
     events: transportEvents,

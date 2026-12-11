@@ -1,4 +1,5 @@
-import { designEq, eqFilterSpecs, eqResponseDb, PEAKING_Q, type EqFilterSpec } from "@/lib/eq-design"
+import { designEq, eqBiquads, eqFilterSpecs, eqResponseDb, PEAKING_Q, type EqFilterSpec } from "@/lib/eq-design"
+import { filterSamples } from "@/lib/loudness"
 import { BUILT_IN_PRESETS, EQ_GAIN_LIMIT, type EqualizerBand } from "@/lib/eq-presets"
 
 const FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -170,6 +171,30 @@ describe("designEq", () => {
       }
       const sampleRate = RATES[trial % RATES.length]
       heard(gains, sampleRate, FREQUENCIES).forEach((db, index) => expect(Math.abs(db - gains[index])).toBeLessThan(0.01))
+    }
+  })
+})
+
+describe("eqBiquads", () => {
+  it("leaves out every filter of a flat equalizer, so nothing is run", () => {
+    expect(eqBiquads(bands(Array(10).fill(0)), 48000)).toEqual([])
+  })
+
+  it("plays the designed curve when run over samples: a sine comes out at the curve's gain", () => {
+    const sampleRate = 48000
+    const edge = [6, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    const specs = eqFilterSpecs(FREQUENCIES)
+    for (const gains of [MY_EQ, edge]) {
+      const filters = eqBiquads(bands(gains), sampleRate)
+      const { filterGains } = designEq(bands(gains), sampleRate)
+      for (const frequency of [25, 32, 100, 1000, 9000, 16000, 20000]) {
+        // Two seconds, measured over the second, once the filters have settled; whole cycles either way.
+        const input = Float32Array.from({ length: 2 * sampleRate }, (_, i) => 0.25 * Math.sin((2 * Math.PI * frequency * i) / sampleRate))
+        const output = filterSamples(input, filters)
+        const rms = (x: Float32Array) => Math.sqrt(x.subarray(sampleRate).reduce((sum, v) => sum + v * v, 0) / sampleRate)
+        const heardDb = 20 * Math.log10(rms(output) / rms(input))
+        expect(heardDb).toBeCloseTo(eqResponseDb(specs, filterGains, frequency, sampleRate), 2)
+      }
     }
   })
 })

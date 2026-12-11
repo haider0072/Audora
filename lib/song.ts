@@ -1,6 +1,19 @@
 import type { CloudSongRef } from "@/lib/cloud/types"
 import type { AudioMetadata } from "@/lib/metadata-extractor"
 
+/**
+ * A song's loudness as heard through one equalizer curve, measured while
+ * normalization is on (lib/normalization). Only the curve that is on is kept.
+ */
+export interface EqualizedLoudness {
+  /** The curve and output rate it was measured for (`equalizerKey`). */
+  eqKey: string
+  /** dB that brings the equalized song to the normalization target. */
+  gainCorrection: number
+  /** True peak of the equalized song in dBTP; null for digital silence. */
+  truePeakDb: number | null
+}
+
 /** A song in the library: its tags and stream info, and where its audio lives. */
 export interface Song extends AudioMetadata {
   id: string
@@ -13,4 +26,6 @@ export interface Song extends AudioMetadata {
   cloud?: CloudSongRef
   /** Cover sized for list rows. Cloud songs only; everything else draws `albumArt` at every size. */
   albumArtThumb?: string
+  /** Loudness through the equalizer, for normalization with a curve on. */
+  equalizedLoudness?: EqualizedLoudness
 }

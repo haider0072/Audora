@@ -26,6 +26,7 @@ import {
   withQuotaRejection,
   type QuotaStatus,
 } from "./storage-quota"
+import type { EqualizedLoudness } from "./song"
 
 interface StoredSong {
   id: string
@@ -46,6 +47,7 @@ interface StoredSong {
   loudnessLUFS?: number
   gainCorrection?: number
   truePeakDb?: number | null
+  equalizedLoudness?: EqualizedLoudness
   fileName: string
   fileLastModified: number
   fileType: string

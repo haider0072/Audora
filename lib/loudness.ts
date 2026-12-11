@@ -128,6 +128,32 @@ function weightedStepEnergies(
   return energies
 }
 
+/**
+ * Samples run through a chain of biquads, as a chain of Web Audio filter
+ * nodes plays them: direct form I, with every filter's state in double
+ * precision, and float samples out.
+ */
+export function filterSamples(samples: Float32Array, filters: readonly Biquad[]): Float32Array {
+  const out = new Float32Array(samples.length)
+  // Per filter: its last two inputs, then its last two outputs.
+  const state = new Float64Array(filters.length * 4)
+  for (let i = 0; i < samples.length; i++) {
+    let x = samples[i]
+    for (let f = 0; f < filters.length; f++) {
+      const { b0, b1, b2, a1, a2 } = filters[f]
+      const s = f * 4
+      const y = b0 * x + b1 * state[s] + b2 * state[s + 1] - a1 * state[s + 2] - a2 * state[s + 3]
+      state[s + 1] = state[s]
+      state[s] = x
+      state[s + 3] = state[s + 2]
+      state[s + 2] = y
+      x = y
+    }
+    out[i] = x
+  }
+  return out
+}
+
 const toLoudness = (meanSquare: number) => LOUDNESS_OFFSET_DB + 10 * Math.log10(meanSquare)
 
 function mean(values: Float64Array): number {

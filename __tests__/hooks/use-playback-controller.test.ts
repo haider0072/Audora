@@ -4,7 +4,11 @@ import { useState } from "react"
 import type { Song } from "@/lib/song"
 import { usePlaybackController, useTransportEvents } from "@/hooks/use-playback-controller"
 import { toast } from "@/hooks/use-toast"
+import { DEFAULT_EQUALIZER_BANDS } from "@/hooks/use-equalizer-manager"
+import { eqBiquads } from "@/lib/eq-design"
+import type { EqualizerBand } from "@/lib/eq-presets"
 import { LoudnessAnalyzer } from "@/lib/loudness-analyzer"
+import { equalizerKey } from "@/lib/normalization"
 import { waitForCanPlay } from "@/lib/utils"
 
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }))
@@ -41,6 +45,9 @@ interface Setup {
   /** The library to start from, when it should not be the three test songs. */
   library?: Song[]
   normalizationEnabled?: boolean
+  equalizerBands?: EqualizerBand[]
+  /** The output's rate; null before the audio context exists. */
+  sampleRate?: number | null
 }
 
 function setup({
@@ -49,6 +56,8 @@ function setup({
   isPreloaded = false,
   library,
   normalizationEnabled = false,
+  equalizerBands = DEFAULT_EQUALIZER_BANDS,
+  sampleRate = 48000,
 }: Setup = {}) {
   const songs = ["a", "b", "c"].map(makeSong)
   const audio = {
@@ -65,6 +74,7 @@ function setup({
     initializeAudioContext: jest.fn(),
     play: jest.fn(() => Promise.resolve()),
     pause: jest.fn(),
+    sampleRate,
     applyNormalization: jest.fn(),
     preloadNextSong: jest.fn(),
     swapToPreloaded: jest.fn(() => true),
@@ -74,14 +84,16 @@ function setup({
   }
 
   const notifySongSelected = jest.fn()
+  const setSongs = jest.fn()
   const hook = renderHook(() => {
     const [currentSong, setCurrentSong] = useState<Song | null>(playing)
     // Changes when the cloud library arrives.
     const [sortedSongs, setLibrary] = useState<Song[]>(library ?? songs)
+    const [bands, setBands] = useState(equalizerBands)
     const playlist = {
       currentSong,
       setCurrentSong,
-      setSongs: jest.fn(),
+      setSongs,
       sortedSongs,
       getNextSong: () => songs[1],
       getPreviousSong: () => songs[0],
@@ -94,13 +106,14 @@ function setup({
       engine: engine as never,
       playlist: playlist as never,
       normalizationEnabled,
+      equalizerBands: bands,
       preloadUpcomingSongs: jest.fn(),
       isFollowingRef: { current: false },
       events,
     })
-    return { ...controller, currentSong, events, setLibrary }
+    return { ...controller, currentSong, events, setLibrary, setBands }
   })
-  return { hook, songs, engine, audio, notifySongSelected }
+  return { hook, songs, engine, audio, notifySongSelected, setSongs }
 }
 
 beforeEach(() => {
@@ -277,28 +290,35 @@ describe("usePlaybackController resuming the last session", () => {
 
 describe("usePlaybackController and loudness normalization", () => {
   const analyze = jest.mocked(LoudnessAnalyzer.analyze)
+  type Analysis = Awaited<ReturnType<typeof LoudnessAnalyzer.analyze>>
 
   beforeEach(() => {
     analyze.mockReset()
   })
 
   const songWith = (fields: Partial<Song>): Song => ({ ...makeSong("n"), ...fields })
+  const asIs = (gainCorrection: number, truePeakDb: number): Analysis => ({
+    source: { lufs: -14 - gainCorrection, truePeakDb, gainCorrection },
+    equalized: null,
+  })
+  const MY_EQ = DEFAULT_EQUALIZER_BANDS.map((band, i) => ({ ...band, gain: [1.5, 2, 3, 0, -1.5, -1.5, 0, 1.5, 5.8, 5.8][i] }))
+  const BASS = DEFAULT_EQUALIZER_BANDS.map((band, i) => ({ ...band, gain: [5.5, 4.5, 3.5, 2.5, 1.5, 0, 0, 0, 0, 0][i] }))
 
   it("measures again a song measured the old way, and applies nothing stale meanwhile", async () => {
-    const measure = deferred<Awaited<ReturnType<typeof LoudnessAnalyzer.analyze>>>()
+    const measure = deferred<Analysis>()
     analyze.mockReturnValue(measure.promise)
     const song = songWith({ loudnessLUFS: -9, gainCorrection: -5 })
     const { hook, engine } = setup({ normalizationEnabled: true, library: [song] })
 
     await act(async () => void (await hook.result.current.selectSong(song)))
 
-    expect(analyze).toHaveBeenCalledWith(song.file)
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(0, undefined)
+    expect(analyze).toHaveBeenCalledWith(song.file, expect.objectContaining({ source: true, equalizer: null }))
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({})
 
-    await act(async () => measure.resolve({ lufs: -20, truePeakDb: -3, gainCorrection: 6 }))
+    await act(async () => measure.resolve(asIs(6, -3)))
 
-    // The lift is capped in the engine by the peak handed over here.
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(6, -3)
+    // The gain is capped in the engine by the peak handed over here.
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({ source: { gainDb: 6, truePeakDb: -3 } })
   })
 
   it("applies a current measure as it is, without measuring again", async () => {
@@ -308,7 +328,7 @@ describe("usePlaybackController and loudness normalization", () => {
     await act(async () => void (await hook.result.current.selectSong(song)))
 
     expect(analyze).not.toHaveBeenCalled()
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(-3, -0.4)
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({ source: { gainDb: -3, truePeakDb: -0.4 } })
   })
 
   it("does not decode a song again on every play once it has failed to measure", async () => {
@@ -326,19 +346,19 @@ describe("usePlaybackController and loudness normalization", () => {
   })
 
   it("measures the next song while it preloads, and the gapless advance into it shares that measure", async () => {
-    const measure = deferred<Awaited<ReturnType<typeof LoudnessAnalyzer.analyze>>>()
+    const measure = deferred<Analysis>()
     analyze.mockReturnValue(measure.promise)
     const { hook, songs, engine } = setup({ normalizationEnabled: true, isPreloaded: true, playing: makeSong("x") })
 
     act(() => hook.result.current.events.handlers.current.nearEnd())
-    expect(analyze).toHaveBeenCalledWith(songs[1].file)
+    expect(analyze).toHaveBeenCalledWith(songs[1].file, expect.anything())
 
     await act(async () => void (await hook.result.current.selectSong(songs[1], { isAutoAdvance: true })))
     expect(engine.swapToPreloaded).toHaveBeenCalled()
     expect(analyze.mock.calls.filter(([file]) => file === songs[1].file)).toHaveLength(1)
 
-    await act(async () => measure.resolve({ lufs: -18, truePeakDb: -6, gainCorrection: 4 }))
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(4, -6)
+    await act(async () => measure.resolve(asIs(4, -6)))
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({ source: { gainDb: 4, truePeakDb: -6 } })
   })
 
   it("applies the stored correction to a song restored from the last session, without a pick", () => {
@@ -347,25 +367,144 @@ describe("usePlaybackController and loudness normalization", () => {
       playing: songWith({ loudnessLUFS: -11, gainCorrection: -3, truePeakDb: -0.4 }),
     })
 
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(-3, -0.4)
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({ source: { gainDb: -3, truePeakDb: -0.4 } })
     expect(analyze).not.toHaveBeenCalled()
   })
 
   it("measures the song already playing when it has no measure", async () => {
-    analyze.mockResolvedValue({ lufs: -20, truePeakDb: -2, gainCorrection: 6 })
+    analyze.mockResolvedValue(asIs(6, -2))
     const playing = songWith({})
     const { engine } = setup({ normalizationEnabled: true, playing })
     await act(async () => {})
 
-    expect(analyze).toHaveBeenCalledWith(playing.file)
-    expect(engine.applyNormalization).toHaveBeenLastCalledWith(6, -2)
+    expect(analyze).toHaveBeenCalledWith(playing.file, expect.objectContaining({ sampleRate: 48000, source: true }))
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({ source: { gainDb: 6, truePeakDb: -2 } })
   })
 
   it("leaves songs unmeasured while normalization is off", async () => {
-    const { hook, songs } = setup()
+    const { hook, songs } = setup({ equalizerBands: MY_EQ })
 
     await act(async () => void (await hook.result.current.selectSong(songs[0])))
 
     expect(analyze).not.toHaveBeenCalled()
+  })
+
+  it("measures a song as it is and through the curve that is on from one decode, and hands both over", async () => {
+    analyze.mockResolvedValue({
+      source: { lufs: -8.5, truePeakDb: 0.8, gainCorrection: -5.5 },
+      equalized: { lufs: -6.8, truePeakDb: 6, gainCorrection: -7.2 },
+    })
+    const playing = songWith({})
+    const { engine } = setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ })
+    await act(async () => {})
+
+    expect(analyze).toHaveBeenCalledTimes(1)
+    expect(analyze).toHaveBeenCalledWith(playing.file, expect.objectContaining({
+      sampleRate: 48000,
+      source: true,
+      equalizer: eqBiquads(MY_EQ, 48000),
+    }))
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({
+      source: { gainDb: -5.5, truePeakDb: 0.8 },
+      equalized: { gainDb: -7.2, truePeakDb: 6, eqKey: equalizerKey(MY_EQ, 48000) },
+    })
+  })
+
+  it("measures only through the new curve when the equalizer changes, and hands over the new measure", async () => {
+    const myEq = equalizerKey(MY_EQ, 48000)!
+    const playing = songWith({
+      gainCorrection: -5.5,
+      truePeakDb: 0.8,
+      equalizedLoudness: { eqKey: myEq, gainCorrection: -7.2, truePeakDb: 6 },
+    })
+    const { hook, engine } = setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ })
+    expect(analyze).not.toHaveBeenCalled()
+
+    analyze.mockResolvedValue({ source: null, equalized: { lufs: -7.5, truePeakDb: 4.2, gainCorrection: -6.5 } })
+    await act(async () => hook.result.current.setBands(BASS))
+
+    expect(analyze).toHaveBeenCalledWith(playing.file, expect.objectContaining({ source: false, equalizer: eqBiquads(BASS, 48000) }))
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({
+      source: { gainDb: -5.5, truePeakDb: 0.8 },
+      equalized: { gainDb: -6.5, truePeakDb: 4.2, eqKey: equalizerKey(BASS, 48000) },
+    })
+  })
+
+  it("lets a measure queued for a curve that has since changed be dropped, and asks again for that curve later", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const first = deferred<Analysis>()
+    analyze.mockReturnValueOnce(first.promise).mockReturnValue(new Promise(() => {}))
+    const playing = songWith({ gainCorrection: -5.5, truePeakDb: 0.8 })
+    const { hook } = setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ })
+    const firstAsk = analyze.mock.calls[0][1]
+    expect(firstAsk.isWanted?.()).toBe(true)
+
+    await act(async () => hook.result.current.setBands(BASS))
+    expect(firstAsk.isWanted?.()).toBe(false)
+
+    // Its turn came after the change, so the analyzer dropped it: not a failure, nothing kept.
+    await act(async () => first.reject(new DOMException("No longer wanted", "AbortError")))
+    analyze.mockClear()
+    await act(async () => hook.result.current.setBands(MY_EQ))
+
+    expect(analyze).toHaveBeenCalledTimes(1)
+    expect(analyze).toHaveBeenCalledWith(playing.file, expect.objectContaining({ equalizer: eqBiquads(MY_EQ, 48000) }))
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  /** The list as the last update to it leaves `list`. */
+  const lastListUpdate = (setSongs: jest.Mock, list: Song[]): Song[] => setSongs.mock.lastCall![0](list)
+
+  it("keeps a curve's measure on the song again when the equalizer comes back to it, without measuring again", async () => {
+    const myEq = { lufs: -6.8, truePeakDb: 6, gainCorrection: -7.2 }
+    const bass = { lufs: -7.5, truePeakDb: 4.2, gainCorrection: -6.5 }
+    analyze
+      .mockResolvedValueOnce({ source: null, equalized: myEq })
+      .mockResolvedValueOnce({ source: null, equalized: bass })
+    const playing = songWith({ gainCorrection: -5.5, truePeakDb: 0.8 })
+    const { hook, engine, setSongs } = setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ })
+    await act(async () => {})
+    await act(async () => hook.result.current.setBands(BASS))
+    const withBass = lastListUpdate(setSongs, [playing])
+
+    await act(async () => hook.result.current.setBands(MY_EQ))
+
+    expect(analyze).toHaveBeenCalledTimes(2)
+    const myEqMeasure = { eqKey: equalizerKey(MY_EQ, 48000), gainCorrection: -7.2, truePeakDb: 6 }
+    const withMyEq = lastListUpdate(setSongs, withBass)
+    expect(withMyEq[0].equalizedLoudness).toEqual(myEqMeasure)
+    // Applied to a list that holds it already, the update leaves the list as it is.
+    expect(lastListUpdate(setSongs, withMyEq)).toBe(withMyEq)
+    expect(engine.applyNormalization).toHaveBeenLastCalledWith({
+      source: { gainDb: -5.5, truePeakDb: 0.8 },
+      equalized: { gainDb: -7.2, truePeakDb: 6, eqKey: myEqMeasure.eqKey },
+    })
+  })
+
+  it("keeps only the source measure of one that lands after its curve was switched off", async () => {
+    const first = deferred<Analysis>()
+    analyze.mockReturnValueOnce(first.promise).mockReturnValue(new Promise(() => {}))
+    const playing = songWith({})
+    const { hook, setSongs } = setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ })
+
+    await act(async () => hook.result.current.setBands(BASS))
+    await act(async () => first.resolve({
+      source: { lufs: -8.5, truePeakDb: 0.8, gainCorrection: -5.5 },
+      equalized: { lufs: -6.8, truePeakDb: 6, gainCorrection: -7.2 },
+    }))
+
+    const [kept] = lastListUpdate(setSongs, [playing])
+    expect(kept).toMatchObject({ loudnessLUFS: -8.5, gainCorrection: -5.5, truePeakDb: 0.8 })
+    expect(kept.equalizedLoudness).toBeUndefined()
+  })
+
+  it("measures through a curve only once the output's rate is known", async () => {
+    analyze.mockResolvedValue(asIs(-5.5, 0.8))
+    const playing = songWith({})
+    setup({ normalizationEnabled: true, playing, equalizerBands: MY_EQ, sampleRate: null })
+    await act(async () => {})
+
+    expect(analyze).toHaveBeenCalledWith(playing.file, expect.objectContaining({ sampleRate: 44100, source: true, equalizer: null }))
   })
 })
