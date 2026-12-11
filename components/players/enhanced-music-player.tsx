@@ -347,6 +347,7 @@ export default function EnhancedMusicPlayer() {
     engine,
     playlist,
     normalizationEnabled,
+    equalizerBands,
     preloadUpcomingSongs,
     isFollowingRef,
     events: transportEvents,

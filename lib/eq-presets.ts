@@ -22,6 +22,11 @@ export function clampGain(db: number): number {
   return Math.max(-EQ_GAIN_LIMIT, Math.min(EQ_GAIN_LIMIT, db))
 }
 
+/** Whether every band sits at 0 dB, so the equalizer leaves the sound as it is. */
+export function isFlat(bands: readonly EqualizerBand[]): boolean {
+  return bands.every((band) => band.gain === 0)
+}
+
 export interface EqPreset {
   id: string
   name: string

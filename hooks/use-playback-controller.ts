@@ -7,13 +7,22 @@ import type { RollDirection } from "@/components/player/rolling-text"
 import type { useAudioEngine } from "@/hooks/use-audio-engine"
 import type { usePlaylistManager } from "@/hooks/use-playlist-manager"
 import { toast } from "@/hooks/use-toast"
+import { eqBiquads } from "@/lib/eq-design"
+import type { EqualizerBand } from "@/lib/eq-presets"
 import { LoudnessAnalyzer } from "@/lib/loudness-analyzer"
-import { needsLoudnessMeasure, normalizationFor } from "@/lib/normalization"
+import { equalizerKey, needsEqualizedMeasure, needsLoudnessMeasure, normalizationFor } from "@/lib/normalization"
 import { createMediaUrl, releaseMediaUrl, songSource, type PlayableSource } from "@/lib/media-source"
 import { waitForCanPlay } from "@/lib/utils"
 
-/** A song's loudness measure, as it is kept on the song. */
-type SongLoudness = Pick<Song, "loudnessLUFS" | "gainCorrection" | "truePeakDb">
+/** A song's loudness measures, as they are kept on the song. */
+type SongLoudness = Partial<Pick<Song, "loudnessLUFS" | "gainCorrection" | "truePeakDb" | "equalizedLoudness">>
+
+/**
+ * The rate a song is measured at before the output exists. Loudness does
+ * not depend on the rate, so the source measure is good at any; the
+ * equalized one waits for the output's own.
+ */
+const RATE_BEFORE_OUTPUT = 44100
 
 type AudioEngine = ReturnType<typeof useAudioEngine>
 type PlaylistManager = ReturnType<typeof usePlaylistManager>
@@ -54,6 +63,8 @@ interface PlaybackControllerOptions {
   engine: AudioEngine
   playlist: PlaylistManager
   normalizationEnabled: boolean
+  /** The equalizer as set. With normalization on, songs are also measured through it. */
+  equalizerBands: readonly EqualizerBand[]
   preloadUpcomingSongs: () => void
   /** True while this device follows another in a sync session: track changes then come from the host. */
   isFollowingRef: RefObject<boolean>
@@ -101,12 +112,13 @@ export function usePlaybackController({
   engine,
   playlist,
   normalizationEnabled,
+  equalizerBands,
   preloadUpcomingSongs,
   isFollowingRef,
   events,
 }: PlaybackControllerOptions) {
   const {
-    isPlaying, setIsPlaying, playPromiseRef, initializeAudioContext, play, pause,
+    isPlaying, setIsPlaying, playPromiseRef, initializeAudioContext, play, pause, sampleRate,
     applyNormalization, preloadNextSong, swapToPreloaded, resetGaplessState, isPreloaded, crossfadeTo,
   } = engine
   const { currentSong, setCurrentSong, setSongs, sortedSongs, getNextSong, getPreviousSong, notifySongSelected } = playlist
@@ -118,12 +130,20 @@ export function usePlaybackController({
   /** The song preloaded into the idle element for a gapless advance. */
   const gaplessNextRef = useRef<Song | null>(null)
   /**
-   * Each song's loudness measure this session, under way or done; null for
-   * one that failed. A preload and the pick that follows share one measure,
-   * a song's older copy finds the measure its list entry got, and a file that
-   * cannot be measured is not decoded again on every play.
+   * Each song's loudness measures this session, under way or done, by song
+   * and equalizer curve; null for one that failed. A preload and the pick
+   * that follows share one measure, a song's older copy finds the measure
+   * its list entry got, and a file that cannot be measured is not decoded
+   * again on every play.
    */
   const measuresRef = useRef(new Map<string, Promise<SongLoudness | null>>())
+  /** The curve songs are measured through: the one the engine plays, at the output's rate. Null while flat. */
+  const eqKey = sampleRate === null ? null : equalizerKey(equalizerBands, sampleRate)
+  /** The latest curve, for a queued measure to see whether it is still wanted. */
+  const eqKeyRef = useRef(eqKey)
+  useEffect(() => {
+    eqKeyRef.current = eqKey
+  }, [eqKey])
 
   /** Let go of the outgoing song's media URL, unless the incoming song reuses it. */
   const releaseOutgoingUrl = useCallback(
@@ -157,45 +177,78 @@ export function usePlaybackController({
   )
 
   /**
-   * Measure a song for normalization if it is on and the song has no current
-   * measure, keep the measure on the song, and resolve to it; null when there
-   * is nothing to measure or measuring failed. Measuring is lazy, on first
-   * play or preload, because it decodes the whole file into memory.
+   * Keep a song's measures on its list entry, and so on the device. A
+   * measure through a curve that is no longer on is left off, so the entry
+   * holds the curve that is on, the one worth keeping.
+   */
+  const keepMeasure = useCallback(
+    (songId: string, measure: SongLoudness): SongLoudness => {
+      const { equalizedLoudness, ...asIs } = measure
+      const kept: SongLoudness = equalizedLoudness?.eqKey === eqKeyRef.current ? measure : asIs
+      const fields = Object.keys(kept) as (keyof SongLoudness)[]
+      setSongs((prev) => {
+        const entry = prev.find((s) => s.id === songId)
+        // Asked for twice before it landed, the entry holds it already.
+        if (!entry || fields.every((field) => entry[field] === kept[field])) return prev
+        return prev.map((s) => (s === entry ? { ...s, ...kept } : s))
+      })
+      return kept
+    },
+    [setSongs],
+  )
+
+  /**
+   * Measure a song for normalization if it is on: as it is, if it has no
+   * current measure, and through the equalizer curve that is on, if it has
+   * not been measured through that one. Both come from one decode. The
+   * measures are kept on the song, and the promise resolves to them; null
+   * when there is nothing to measure, measuring failed, or the curve changed
+   * before the song's turn came. Measuring is lazy, on first play or preload,
+   * because it decodes the whole file into memory.
    */
   const measureLoudness = useCallback(
     (song: Song): Promise<SongLoudness | null> | null => {
-      if (!normalizationEnabled || !song.file || !needsLoudnessMeasure(song)) return null
-      const known = measuresRef.current.get(song.id)
-      if (known) return known
-
-      const measuring = LoudnessAnalyzer.analyze(song.file)
-        .then((loudness): SongLoudness => {
-          const measure = {
-            loudnessLUFS: loudness.lufs ?? undefined,
-            gainCorrection: loudness.gainCorrection,
-            truePeakDb: loudness.truePeakDb,
-          }
-          setSongs((prev) => prev.map((s) => (s.id === song.id ? { ...s, ...measure } : s)))
-          return measure
+      if (!normalizationEnabled || !song.file) return null
+      const source = needsLoudnessMeasure(song)
+      const curve = needsEqualizedMeasure(song, eqKey) ? eqKey : null
+      if (!source && curve === null) return null
+      const cacheKey = `${song.id}|${curve ?? ""}`
+      let measuring = measuresRef.current.get(cacheKey)
+      if (!measuring) {
+        // A curve is only named once the output exists, so then this is its rate.
+        const rate = sampleRate ?? RATE_BEFORE_OUTPUT
+        measuring = LoudnessAnalyzer.analyze(song.file, {
+          sampleRate: rate,
+          source,
+          equalizer: curve === null ? null : eqBiquads(equalizerBands, rate),
+          isWanted: () => curve === null || eqKeyRef.current === curve,
         })
-        .catch((error: unknown) => {
-          console.warn("Loudness analysis failed; playing without a correction:", error)
-          return null
-        })
-      measuresRef.current.set(song.id, measuring)
-      return measuring
+          .then(({ source: asIs, equalized }): SongLoudness => ({
+            ...(asIs ? { loudnessLUFS: asIs.lufs ?? undefined, gainCorrection: asIs.gainCorrection, truePeakDb: asIs.truePeakDb } : {}),
+            ...(equalized && curve !== null
+              ? { equalizedLoudness: { eqKey: curve, gainCorrection: equalized.gainCorrection, truePeakDb: equalized.truePeakDb } }
+              : {}),
+          }))
+          .catch((error: unknown) => {
+            // Dropped for a curve that is no longer on: not a failure, so it may be asked for again.
+            if (errorName(error) === "AbortError") {
+              measuresRef.current.delete(cacheKey)
+              return null
+            }
+            console.warn("Loudness analysis failed; playing without a correction:", error)
+            return null
+          })
+        measuresRef.current.set(cacheKey, measuring)
+      }
+      // Kept on every ask, not only the first: a curve switched back to finds
+      // its measure here after the song has given it up for another curve's.
+      return measuring.then((measure) => (measure ? keepMeasure(song.id, measure) : null))
     },
-    [normalizationEnabled, setSongs],
+    [normalizationEnabled, eqKey, sampleRate, equalizerBands, keepMeasure],
   )
 
-  /** Apply a song's correction, its lift capped by its true peak (see the engine). */
-  const normalize = useCallback(
-    (song: Song) => {
-      const { gainDb, truePeakDb } = normalizationFor(song)
-      applyNormalization(gainDb, truePeakDb)
-    },
-    [applyNormalization],
-  )
+  /** Hand the engine a song's measures; it picks the one that matches what is playing. */
+  const normalize = useCallback((song: Song) => applyNormalization(normalizationFor(song)), [applyNormalization])
 
   const selectSong = useCallback(
     async (
@@ -293,8 +346,9 @@ export function usePlaybackController({
 
   /**
    * The current song's correction, kept up after the pick: a song restored
-   * from the last session, normalization turned on mid-song, and a measure
-   * landing while the song plays all come through here. While a pick is
+   * from the last session, normalization turned on mid-song, a new
+   * equalizer curve to measure the song through, and a measure landing
+   * while the song plays all come through here. While a pick is
    * loading the pick owns the correction (selectSong), so this waits.
    */
   useEffect(() => {

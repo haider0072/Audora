@@ -65,8 +65,20 @@ describe("describeHeadroom", () => {
     expect(describeHeadroom(bands(Array(10).fill(0)), 0, false)).toBe("No boost, so no headroom taken · no clipping, no limiter")
   })
 
-  it("says normalization lifts a quiet song only as far as its peaks allow", () => {
-    expect(describeHeadroom(MY_EQ, 0, true)).toContain("a quiet song lifted only as far as its peaks allow")
+  it("says normalization measures each song through the curve instead of taking headroom for it", () => {
+    expect(describeHeadroom(MY_EQ, 0, true)).toBe(
+      "Each song measured through this curve, then brought to −14.0 LUFS as far as its peaks allow · no clipping, no limiter",
+    )
+  })
+
+  it("says normalization with a flat equalizer brings each song to the target as far as its peaks allow", () => {
+    expect(describeHeadroom(bands(Array(10).fill(0)), 0, true)).toBe(
+      "Each song brought to −14.0 LUFS as far as its peaks allow · no clipping, no limiter",
+    )
+  })
+
+  it("says a positive preamp can clip with normalization on too", () => {
+    expect(describeHeadroom(MY_EQ, 2, true)).toContain("the preamp's +2.0 dB can clip")
   })
 
   it("says a positive preamp, on top of the headroom, can clip", () => {

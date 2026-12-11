@@ -71,9 +71,11 @@ export interface UsePlaylistManagerReturn {
 /**
  * What a song's list entry can learn after the song was picked: its stream
  * info, read later from the file or the cloud index, and its loudness
- * measure, taken on first play while normalization is on.
+ * measures, taken on first play while normalization is on.
  */
-const LATE_FACTS = ["sampleRate", "bitDepth", "bitrate", "loudnessLUFS", "gainCorrection", "truePeakDb"] as const
+const LATE_FACTS = [
+  "sampleRate", "bitDepth", "bitrate", "loudnessLUFS", "gainCorrection", "truePeakDb", "equalizedLoudness",
+] as const
 type LateFacts = Pick<Song, (typeof LATE_FACTS)[number]>
 
 /** `song` with its list entry's late facts, or `song` itself when they already agree. */

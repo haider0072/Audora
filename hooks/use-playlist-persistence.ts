@@ -258,6 +258,7 @@ export function usePlaylistPersistence(
       loudnessLUFS: song.loudnessLUFS,
       gainCorrection: song.gainCorrection,
       truePeakDb: song.truePeakDb,
+      equalizedLoudness: song.equalizedLoudness,
       fileName: song.file ? song.file.name : "",
       fileLastModified: song.file ? song.file.lastModified : 0,
       fileType: song.file ? song.file.type : "",
