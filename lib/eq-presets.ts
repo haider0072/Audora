@@ -43,10 +43,14 @@ export const EQ_BAND_COUNT = 10
 export const BUILT_IN_PRESETS: EqPreset[] = [
   { id: "flat", name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0, builtIn: true },
   { id: "my-eq", name: "My EQ", gains: [1.5, 2, 3, 0, -1.5, -1.5, 0, 1.5, 5.8, 5.8], preamp: 0, builtIn: true },
-  // Tuned for small mono Bluetooth speakers (e.g. Sony SRS-XB100): no
-  // sub-bass boost (a 46mm driver can't reproduce it — it only costs
-  // headroom), mild warmth, presence lift for vocal clarity, gentle treble.
-  { id: "xb100", name: "XB100 Speaker", gains: [0, 0, 1, 0, -1, 0, 1, 1.5, 2.5, 1], preamp: 0, builtIn: true },
+  // Sony SRS-XB100 standing upright, driver firing up. No measurement of it is
+  // published, so this is inferred from reviews and the driver's geometry, not
+  // fitted. Bass stays flat below ~100 Hz: the speaker reaches only ~60 Hz and
+  // compresses its bass at high volume, so a boost there just feeds the
+  // limiter; 125 Hz gets 1 dB of body instead. Mids stay flat. The 4-16 kHz lift makes up for listening far off
+  // the axis of a small upward driver, kept small because on-axis reviews call
+  // the treble sizzly and every dB of boost lowers the preamp.
+  { id: "xb100", name: "XB100 Speaker", gains: [0, 0, 1, 0, 0, 0, 0, 1, 1.5, 1], preamp: 0, builtIn: true },
   // Correction for Soundcore Liberty 5 earbuds on their default "Anker
   // Signature" sound, fitted through this EQ's own curve to the DHRME
   // measurement in AutoEq, against AutoEq's in-ear target plus 2 dB of bass
