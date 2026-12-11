@@ -55,9 +55,9 @@ describe("describeHeadroom", () => {
   })
 
   it("takes the little a cut's matching leaves above 0 dB, since the curve does rise there", () => {
-    // Holding 32 Hz at 0 against a −2 dB cut at 64 Hz lifts the low shelf, and under 25 Hz that shows.
+    // Holding 32 Hz at 0 against a −2 dB cut at 64 Hz leaves a ripple of +0.15 dB between them.
     expect(describeHeadroom(bands([0, -2, -1, 0, 0, 0, 0, 0, 0, 0]), 0, false)).toBe(
-      "Headroom −0.8 dB for the curve's highest point · no clipping, no limiter",
+      "Headroom −0.2 dB for the curve's highest point · no clipping, no limiter",
     )
   })
 

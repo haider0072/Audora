@@ -46,12 +46,13 @@ describe("the biquad math", () => {
 })
 
 describe("eqFilterSpecs", () => {
-  it("puts the shelves half an octave outside the edge bands and the rest at Q 1", () => {
+  it("puts a peaking filter at Q 1 on every band and a shelf half an octave inside each edge band", () => {
     const specs = eqFilterSpecs(FREQUENCIES)
+    expect(specs).toHaveLength(FREQUENCIES.length + 2)
     expect(specs[0]).toEqual({ type: "lowshelf", frequency: 32 * Math.SQRT2 })
-    expect(specs[9]).toEqual({ type: "highshelf", frequency: 16000 / Math.SQRT2 })
+    expect(specs[specs.length - 1]).toEqual({ type: "highshelf", frequency: 16000 / Math.SQRT2 })
     specs.slice(1, -1).forEach((spec, index) => {
-      expect(spec).toEqual({ type: "peaking", frequency: FREQUENCIES[index + 1], Q: PEAKING_Q })
+      expect(spec).toEqual({ type: "peaking", frequency: FREQUENCIES[index], Q: PEAKING_Q })
     })
     expect(PEAKING_Q).toBe(1)
   })
@@ -74,6 +75,37 @@ describe("designEq", () => {
     }
   })
 
+  it.each(RATES)("plays the edge sliders exactly at DC and at Nyquist at %i Hz", (sampleRate) => {
+    for (const preset of BUILT_IN_PRESETS) {
+      const [dc, nyquist] = heard(preset.gains, sampleRate, [0, sampleRate / 2])
+      expect(dc).toBeCloseTo(preset.gains[0], 6)
+      expect(nyquist).toBeCloseTo(preset.gains[preset.gains.length - 1], 6)
+    }
+  })
+
+  it("holds the edge sliders below 32 Hz and above 16 kHz instead of running on past them", () => {
+    // Before, 32 Hz at +6 climbed to +8.35 under 20 Hz, and a −2 dB cut at 64 Hz lifted the
+    // region under 25 Hz by 0.8 dB.
+    const singleBands = FREQUENCIES.flatMap((_, band) =>
+      [6, -6].map((gain) => FREQUENCIES.map((__, index) => (index === band ? gain : 0))),
+    )
+    const curves = [...BUILT_IN_PRESETS.map((preset) => preset.gains), ...singleBands, [0, -2, -1, 0, 0, 0, 0, 0, 0, 0]]
+    const specs = eqFilterSpecs(FREQUENCIES)
+    for (const sampleRate of RATES) {
+      for (const gains of curves) {
+        const { filterGains } = designEq(bands(gains), sampleRate)
+        const low = gains[0]
+        const high = gains[gains.length - 1]
+        for (let f = 1; f <= 32; f *= 1.02) {
+          expect(Math.abs(eqResponseDb(specs, filterGains, f, sampleRate) - low)).toBeLessThan(0.6)
+        }
+        for (let f = 16000; f <= sampleRate / 2; f *= 1.02) {
+          expect(Math.abs(eqResponseDb(specs, filterGains, f, sampleRate) - high)).toBeLessThan(0.6)
+        }
+      }
+    }
+  })
+
   it("fills My EQ's treble between 8 and 16 kHz and holds it above, instead of a 3.5 dB hole", () => {
     const [at10k, at12k, at14k, at18k, at20k] = heard(MY_EQ, 48000, [10000, 12000, 14000, 18000, 20000])
     for (const db of [at10k, at12k, at14k]) expect(db).toBeGreaterThan(5.3)
@@ -90,7 +122,7 @@ describe("designEq", () => {
   it("keeps a flat equalizer bit-transparent: every filter exactly 0 dB", () => {
     for (const sampleRate of RATES) {
       const design = designEq(bands(Array(10).fill(0)), sampleRate)
-      expect(design.filterGains).toEqual(Array(10).fill(0))
+      expect(design.filterGains).toEqual(Array(eqFilterSpecs(FREQUENCIES).length).fill(0))
       expect(design.peakDb).toBe(0)
     }
   })

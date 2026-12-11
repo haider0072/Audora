@@ -112,7 +112,7 @@ describe("the engine's equalizer graph", () => {
   it("keeps a flat equalizer at full volume bit-transparent: every filter 0 dB, every gain exactly 1", () => {
     const { filters, preamp, normalization, master } = renderGraph(DEFAULT_EQUALIZER_BANDS)
 
-    expect(filters.map((filter) => filter.gain.value)).toEqual(Array(10).fill(0))
+    expect(filters.map((filter) => filter.gain.value)).toEqual(Array(filters.length).fill(0))
     expect(preamp.gain.value).toBe(1)
     expect(normalization.gain.value).toBe(1)
     expect(master.gain.value).toBe(1)
@@ -129,6 +129,7 @@ describe("the engine's equalizer graph", () => {
     const specs = eqFilterSpecs(DEFAULT_EQUALIZER_BANDS.map((band) => band.frequency))
     const design = designEq(bandsAt(MY_EQ), RATE)
 
+    expect(filters).toHaveLength(specs.length)
     filters.forEach((filter, index) => {
       expect(filter.type).toBe(specs[index].type)
       expect(filter.frequency.value).toBeCloseTo(specs[index].frequency, 6)
@@ -155,7 +156,7 @@ describe("the engine's equalizer graph", () => {
     expect(preamp.gain.value).toBeCloseTo(dbToGain(-design.peakDb), 9)
 
     rerender({ bands: DEFAULT_EQUALIZER_BANDS })
-    expect(filters.map((filter) => filter.gain.value)).toEqual(Array(10).fill(0))
+    expect(filters.map((filter) => filter.gain.value)).toEqual(Array(filters.length).fill(0))
     expect(preamp.gain.value).toBe(1)
   })
 

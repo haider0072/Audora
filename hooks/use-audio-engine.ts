@@ -288,8 +288,9 @@ export function useAudioEngine(options: UseAudioEngineOptions): UseAudioEngineRe
   useEffect(() => {
     const ctx = audioContextRef.current
     const filters = filterNodesRef.current
-    if (!ctx || filters.length !== equalizerBands.length) return
+    if (!ctx || filters.length === 0) return
     const design = designEq(equalizerBands, ctx.sampleRate)
+    if (design.filterGains.length !== filters.length) return
     filters.forEach((filter, index) => rampToValue(filter.gain, ctx, design.filterGains[index]))
     eqPeakDbRef.current = design.peakDb
     updateGainStructure()
