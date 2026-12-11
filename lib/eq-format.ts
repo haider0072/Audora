@@ -28,11 +28,12 @@ export function formatFrequency(hz: number): string {
 }
 
 /**
- * The sample rate the Sound panel describes the headroom at. The engine
- * designs at the device's own rate; between 44.1, 48 and 96 kHz the curve's
- * peak moves by hundredths of a dB, under the tenth the panel shows.
+ * The sample rate the Sound panel describes the equalizer at: the headroom
+ * always, and the curve until the output exists and gives its own. The
+ * engine designs at the device's own rate; between 44.1, 48 and 96 kHz the
+ * curve's peak moves by hundredths of a dB, under the tenth the panel shows.
  */
-const DESCRIBED_SAMPLE_RATE = 48000
+export const DESCRIBED_SAMPLE_RATE = 48000
 
 /** The loudness normalization brings songs to, as the Sound panel names it. */
 export const NORMALIZATION_TARGET_LABEL = `${formatDb(NORMALIZATION_TARGET_LUFS)} LUFS`

@@ -30,7 +30,7 @@
  * `getFrequencyResponse` to 0.01 dB.
  */
 
-import type { EqualizerBand } from "@/lib/eq-presets"
+import { isFlat, type EqualizerBand } from "@/lib/eq-presets"
 import type { Biquad } from "@/lib/loudness"
 
 /**
@@ -268,7 +268,7 @@ export function designEq(bands: readonly EqualizerBand[], sampleRate: number): E
   const targets = bands.map((band) => band.gain)
   const frequencies = bands.map((band) => band.frequency)
   const specs = eqFilterSpecs(frequencies)
-  if (targets.every((gain) => gain === 0)) {
+  if (isFlat(bands)) {
     return { filterGains: specs.map(() => 0), peakDb: 0 }
   }
 
@@ -304,4 +304,15 @@ export function eqBiquads(bands: readonly EqualizerBand[], sampleRate: number): 
     const [b0, b1, b2, a0, a1, a2] = coefficients(spec, filterGains[index], sampleRate)
     return [{ b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }]
   })
+}
+
+/** The response the designed bank plays at each of `frequencies`, in dB: the curve the Sound panel draws. */
+export function eqCurveDb(
+  bands: readonly EqualizerBand[],
+  sampleRate: number,
+  frequencies: readonly number[],
+): number[] {
+  const specs = eqFilterSpecs(bands.map((band) => band.frequency))
+  const bank = bankCoefficients(specs, designEq(bands, sampleRate).filterGains, sampleRate)
+  return frequencies.map((frequency) => bankResponseDb(bank, frequency, sampleRate))
 }
