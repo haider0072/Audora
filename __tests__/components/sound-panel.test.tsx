@@ -34,6 +34,8 @@ function renderPanel(props: Partial<SoundPanelProps> = {}) {
     onPresetSelect: jest.fn(),
     onPresetSave: jest.fn(),
     onPresetDelete: jest.fn(),
+    sampleRate: null,
+    spectrum: null,
     ...props,
   }
   render(<SoundPanel {...all} />)
@@ -68,6 +70,13 @@ describe("SoundPanel", () => {
     expect(faders).toHaveLength(11)
     expect(screen.getByRole("slider", { name: "8k Hz" })).toHaveAttribute("aria-valuetext", "+5.8 dB")
     expect(screen.getByRole("slider", { name: "Preamp" })).toHaveAttribute("aria-valuetext", "−1.5 dB")
+  })
+
+  it("draws the curve the bands make among the faders, hidden from a screen reader", () => {
+    renderPanel()
+    const graph = screen.getByRole("group", { name: "Bands" }).querySelector(".sound-graph")
+    expect(graph).toHaveAttribute("aria-hidden", "true")
+    expect(graph?.querySelector(".sound-graph-curve")?.getAttribute("d")).toMatch(/^M/)
   })
 
   it("sets a typed gain on Return, held within ±12 dB", () => {

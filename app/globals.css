@@ -4124,7 +4124,12 @@
 
   /* A bipolar fader (components/sound/center-fader.tsx): a hairline track
      marked at 0, its centre, with the fill in the song's colour growing from
-     there to the knob. */
+     there to the knob. The knob's size is shared with the Sound sheet's
+     curve, which takes the knobs' travel from it. */
+  .center-fader,
+  .sound-bank {
+    --fader-knob: 14px;
+  }
   .center-fader {
     position: relative;
     display: flex;
@@ -4185,8 +4190,8 @@
   }
   .center-fader-knob {
     display: block;
-    width: 14px;
-    height: 14px;
+    width: var(--fader-knob);
+    height: var(--fader-knob);
     border-radius: 9999px;
     background: hsl(var(--foreground));
     box-shadow: 0 2px 8px hsl(var(--ink-0) / 0.6);
@@ -4266,6 +4271,33 @@
     height: 1px;
     background: hsl(var(--foreground) / 0.1);
     pointer-events: none;
+  }
+  /* The curve the filters play, drawn through the knobs
+     (components/sound/eq-graph.tsx): its box is the knobs' travel, +12 dB
+     at the top and −12 at the foot, and it spans half a fader past either
+     end band. The music's spectrum sits faint behind it, under the faders. */
+  .sound-graph {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    top: calc(var(--band-value) + var(--band-gap) + var(--fader-knob) / 2);
+    height: calc(var(--band-fader) - var(--fader-knob));
+    overflow: visible;
+    pointer-events: none;
+  }
+  .sound-graph-spectrum {
+    fill: hsl(var(--foreground) / 0.07);
+  }
+  .sound-graph-area {
+    fill: var(--song-accent, hsl(var(--foreground)));
+    opacity: 0.12;
+  }
+  .sound-graph-curve {
+    fill: none;
+    stroke: var(--song-accent, hsl(var(--foreground)));
+    stroke-width: 1.5px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
   }
   .sound-band {
     display: grid;

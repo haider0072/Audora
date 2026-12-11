@@ -1,4 +1,4 @@
-import { designEq, eqBiquads, eqFilterSpecs, eqResponseDb, PEAKING_Q, type EqFilterSpec } from "@/lib/eq-design"
+import { designEq, eqBiquads, eqCurveDb, eqFilterSpecs, eqResponseDb, PEAKING_Q, type EqFilterSpec } from "@/lib/eq-design"
 import { filterSamples } from "@/lib/loudness"
 import { BUILT_IN_PRESETS, EQ_GAIN_LIMIT, type EqualizerBand } from "@/lib/eq-presets"
 
@@ -196,5 +196,22 @@ describe("eqBiquads", () => {
         expect(heardDb).toBeCloseTo(eqResponseDb(specs, filterGains, frequency, sampleRate), 2)
       }
     }
+  })
+})
+
+describe("eqCurveDb", () => {
+  it("is the designed bank's response: each slider at its band, and the same as the bank anywhere else", () => {
+    const sampleRate = 44100
+    const at = [20, 32, 45, 64, 1000, 1414, 16000, 22050]
+    const curve = eqCurveDb(bands(MY_EQ), sampleRate, at)
+    const { filterGains } = designEq(bands(MY_EQ), sampleRate)
+    const specs = eqFilterSpecs(FREQUENCIES)
+    at.forEach((frequency, i) => expect(curve[i]).toBeCloseTo(eqResponseDb(specs, filterGains, frequency, sampleRate), 9))
+    expect(curve[1]).toBeCloseTo(MY_EQ[0], 2)
+    expect(curve[6]).toBeCloseTo(MY_EQ[9], 2)
+  })
+
+  it("is 0 dB everywhere for a flat equalizer", () => {
+    expect(eqCurveDb(bands(Array(10).fill(0)), 48000, [20, 1000, 24000])).toEqual([0, 0, 0])
   })
 })

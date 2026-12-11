@@ -5,7 +5,15 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import { ChoiceGroup, type Choice } from "@/components/choice-group"
 import { LedSwitch } from "@/components/led-switch"
 import { CenterFader } from "@/components/sound/center-fader"
-import { describeHeadroom, formatDb, formatFrequency, NORMALIZATION_TARGET_LABEL, parseDb } from "@/lib/eq-format"
+import { EqGraph, type SpectrumTap } from "@/components/sound/eq-graph"
+import {
+  describeHeadroom,
+  DESCRIBED_SAMPLE_RATE,
+  formatDb,
+  formatFrequency,
+  NORMALIZATION_TARGET_LABEL,
+  parseDb,
+} from "@/lib/eq-format"
 import { clampGain, EQ_GAIN_LIMIT, type EqPreset, type EqualizerBand } from "@/lib/eq-presets"
 
 export interface SoundPanelProps {
@@ -22,6 +30,10 @@ export interface SoundPanelProps {
   onPresetSelect: (preset: EqPreset) => void
   onPresetSave: (name: string) => void
   onPresetDelete: (id: string) => void
+  /** The output's sample rate once the audio runs; the curve is drawn at it. */
+  sampleRate: number | null
+  /** The music as it plays, for the spectrum behind the curve; null while nothing plays. */
+  spectrum: SpectrumTap | null
 }
 
 /** A band's gain as mono text that can be typed over, kept while it is being typed and set on Return or on leaving it. */
@@ -86,9 +98,9 @@ function SavePresetForm({ onSave, onCancel }: { onSave: (name: string) => void; 
 
 /**
  * The Sound sheet's body: the equalizer, as LED presets over a bank of ten
- * hairline faders and the preamp; loudness normalization; and a line on the
- * headroom the engine takes so none of it clips. Styled by `.sound-*` and
- * the surfaces' sections.
+ * hairline faders with the curve they make drawn through them, and the
+ * preamp; loudness normalization; and a line on the headroom the engine
+ * takes so none of it clips. Styled by `.sound-*` and the surfaces' sections.
  */
 export function SoundPanel({
   bands,
@@ -103,6 +115,8 @@ export function SoundPanel({
   onPresetSelect,
   onPresetSave,
   onPresetDelete,
+  sampleRate,
+  spectrum,
 }: SoundPanelProps) {
   const ids = useId()
   const [saving, setSaving] = useState(false)
@@ -182,6 +196,7 @@ export function SoundPanel({
           </div>
         )}
         <div className="sound-bank" role="group" aria-label="Bands">
+          <EqGraph bands={bands} sampleRate={sampleRate ?? DESCRIBED_SAMPLE_RATE} spectrum={spectrum} />
           {bands.map((band, index) => (
             <div key={band.frequency} className="sound-band">
               <GainInput band={band} onCommit={(gain) => onBandChange(index, gain)} />

@@ -126,13 +126,15 @@ export default function EnhancedMusicPlayer() {
   const {
     isPlaying, setIsPlaying,
     duration, setDuration, volume, isMuted,
-    audioContextRef,
+    audioContextRef, analyserRef, gainNodeRef, sampleRate,
     pause, seek,
     changeVolume, toggleMute, adjustVolume,
     setNormalizationEnabled: engineSetNormalizationEnabled,
     setPreamp: engineSetPreamp,
     setPlaybackRate, getPosition,
   } = engine
+  // The Sound sheet's spectrum reads the output; one object, so the sheet keeps one reader running.
+  const spectrumTap = useMemo(() => ({ analyser: analyserRef, volume: gainNodeRef }), [analyserRef, gainNodeRef])
 
   const playlist = usePlaylistManager({
     onCurrentSongRemoved: () => {
@@ -741,6 +743,8 @@ export default function EnhancedMusicPlayer() {
             onPresetSelect={handlePresetSelect}
             onPresetSave={handlePresetSave}
             onPresetDelete={handlePresetDelete}
+            sampleRate={sampleRate}
+            spectrum={isPlaying ? spectrumTap : null}
           />
         </SheetContent>
       </Sheet>
