@@ -69,7 +69,7 @@ async function decodeSample(url: string): Promise<ImageBitmap> {
 }
 
 async function readPalette(cacheKey: string, url: string): Promise<SongPalette | null> {
-  const resolved = await AlbumArtCache.preloadAlbumArt(cacheKey, url)
+  const resolved = await AlbumArtCache.acquireAlbumArt(cacheKey, url)
   if (!resolved) return null
   try {
     const bitmap = await decodeSample(resolved)

@@ -42,10 +42,15 @@ export class AlbumArtCache {
       return cached.url
     }
 
-    // Check if already loading
+    // Check if already loading. The load's first caller holds the reference
+    // it makes; each caller that joins it takes one of its own, or the first
+    // to let go would leave the entry evictable under the others.
     const existingPromise = this.loadingPromises.get(songId)
     if (existingPromise) {
-      return existingPromise
+      const url = await existingPromise
+      const joined = url === null ? undefined : this.cache.get(songId)
+      if (joined && joined.url === url) joined.refCount++
+      return url
     }
 
     // Create loading promise
@@ -165,8 +170,21 @@ export class AlbumArtCache {
    * the caps silently stop applying to everything ever warmed.
    */
   static async warmAlbumArt(songId: string, albumArtUrl?: string): Promise<void> {
-    const url = await this.preloadAlbumArt(songId, albumArtUrl)
+    const url = await this.acquireAlbumArt(songId, albumArtUrl)
     if (url) this.releaseAlbumArt(songId)
+  }
+
+  /**
+   * The art as a URL the browser can load, with a reference held until
+   * `releaseAlbumArt`; null when none could be had. Where `preloadAlbumArt`
+   * hands a failed load's original value back (a display falls back to it),
+   * this gives null, so a URL from here always needs releasing and a null
+   * never does. The original may be a stored-art reference, which nothing
+   * outside this app can load.
+   */
+  static async acquireAlbumArt(songId: string, albumArtUrl?: string): Promise<string | null> {
+    const url = await this.preloadAlbumArt(songId, albumArtUrl)
+    return url !== null && this.cache.get(songId)?.url === url ? url : null
   }
 
   // Preload album art for multiple songs in parallel
