@@ -144,4 +144,45 @@ describe("SoundPanel", () => {
     // My EQ's sliders top out at +5.8; the curve the filters play peaks at +5.9.
     expect(screen.getByText(/Headroom −5\.9 dB for the curve's highest point/)).toBeInTheDocument()
   })
+
+  it("says what the curve does, and what a preset made for one thing is for", () => {
+    renderPanel()
+    expect(screen.getByText(MY_EQ.description!)).toBeInTheDocument()
+    expect(screen.getByText(/^Clear lift from 32 to 125 Hz \(rumble, bass, punch\)/)).toBeInTheDocument()
+  })
+
+  it("keeps a preset's purpose off once the bands are moved off it", () => {
+    renderPanel({ activePresetId: undefined })
+    expect(screen.queryByText(MY_EQ.description!)).not.toBeInTheDocument()
+    expect(screen.getByText(/^Clear lift from 32 to 125 Hz/)).toBeInTheDocument()
+  })
+
+  it("names each band under its frequency", () => {
+    renderPanel()
+    const names = [...screen.getByRole("group", { name: "Bands" }).querySelectorAll(".sound-band-name")]
+    expect(names.map((name) => name.textContent)).toEqual([
+      "Rumble",
+      "Bass",
+      "Punch",
+      "Warmth",
+      "Body",
+      "Mids",
+      "Presence",
+      "Clarity",
+      "Sparkle",
+      "Air",
+    ])
+  })
+
+  it("explains the band pointed at, and the band focused from the keyboard", () => {
+    renderPanel()
+    expect(screen.getByText("Point at a band to see what it does.")).toBeInTheDocument()
+    const sparkle = screen.getByRole("slider", { name: "8k Hz" })
+    fireEvent.pointerEnter(sparkle.closest(".sound-band")!)
+    expect(screen.getByText("8k Hz · Sparkle")).toBeInTheDocument()
+    expect(screen.getByText(/Too much turns sizzly\. Set to \+5\.8 dB\./)).toBeInTheDocument()
+    fireEvent.focus(screen.getByRole("slider", { name: "500 Hz" }))
+    expect(screen.getByText("500 Hz · Body")).toBeInTheDocument()
+    expect(screen.getByText(/Set to −1\.5 dB\./)).toBeInTheDocument()
+  })
 })

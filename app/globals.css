@@ -4338,6 +4338,37 @@
   .sound-band-label {
     color: hsl(var(--muted-foreground));
   }
+  /* The equalizer explained (lib/eq-explain.ts): what the curve does over
+     the bank, a plain name under each band, and below it a line on the band
+     last pointed at or focused, lit in the bank while it is the one. */
+  .sound-explain {
+    display: grid;
+    gap: 2px;
+  }
+  .sound-summary {
+    font-size: 0.8125rem; /* 13px */
+    line-height: 1.5;
+  }
+  .sound-band-caption {
+    display: grid;
+    justify-items: center;
+    gap: 1px;
+  }
+  .sound-band-name {
+    font-size: 0.6875rem; /* 11px */
+    color: hsl(var(--muted-foreground));
+    white-space: nowrap;
+  }
+  .sound-band[data-explained] .sound-band-caption > * {
+    color: hsl(var(--foreground));
+  }
+  /* Two lines held, so the preamp below stays put as the detail changes. */
+  .sound-band-detail {
+    min-height: 3em;
+  }
+  .sound-band-detail-title {
+    color: hsl(var(--foreground));
+  }
   .sound-preamp {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;

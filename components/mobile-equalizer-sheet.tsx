@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Settings, RotateCcw, Volume2, VolumeX, ChevronDown, Save, Trash2, Check } from "lucide-react"
+import { bandRole } from "@/lib/eq-explain"
 import { clampGain, EQ_GAIN_LIMIT, type EqPreset, type EqualizerBand } from "@/lib/eq-presets"
 
 interface MobileEqualizerSheetProps {
@@ -196,7 +197,12 @@ export function MobileEqualizerSheet({
             <div className="grid grid-cols-5 gap-3">
               {bands.map((band, index) => (
                 <div key={band.frequency} className="flex flex-col items-center space-y-2">
-                  <Label className="text-xs font-medium text-center leading-tight">{band.label}</Label>
+                  <div className="flex flex-col items-center">
+                    <Label className="text-xs font-medium text-center leading-tight">{band.label}</Label>
+                    <span className="text-[11px] text-muted-foreground leading-tight" aria-hidden="true">
+                      {bandRole(band.frequency)?.name}
+                    </span>
+                  </div>
 
                   <div className="h-32 flex items-end">
                     <Slider

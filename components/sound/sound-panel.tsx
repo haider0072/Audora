@@ -6,6 +6,7 @@ import { ChoiceGroup, type Choice } from "@/components/choice-group"
 import { LedSwitch } from "@/components/led-switch"
 import { CenterFader } from "@/components/sound/center-fader"
 import { EqGraph, type SpectrumTap } from "@/components/sound/eq-graph"
+import { bandRole, describeBand, describeCurve } from "@/lib/eq-explain"
 import {
   describeHeadroom,
   DESCRIBED_SAMPLE_RATE,
@@ -96,11 +97,31 @@ function SavePresetForm({ onSave, onCancel }: { onSave: (name: string) => void; 
   )
 }
 
+/** The band last pointed at or focused, in words: its frequency and name, what it carries, and its setting. */
+function BandDetail({ band }: { band: EqualizerBand | undefined }) {
+  const role = band && bandRole(band.frequency)
+  return (
+    <p className="sound-band-detail surface-hint">
+      {band && role ? (
+        <>
+          <span className="sound-band-detail-title type-data">
+            {formatFrequency(band.frequency)} Hz · {role.name}
+          </span>{" "}
+          {describeBand(band)}
+        </>
+      ) : (
+        "Point at a band to see what it does."
+      )}
+    </p>
+  )
+}
+
 /**
  * The Sound sheet's body: the equalizer, as LED presets over a bank of ten
- * hairline faders with the curve they make drawn through them, and the
- * preamp; loudness normalization; and a line on the headroom the engine
- * takes so none of it clips. Styled by `.sound-*` and the surfaces' sections.
+ * hairline faders with the curve they make drawn through them, each band
+ * named and explained, and the preamp; loudness normalization; and a line on
+ * the headroom the engine takes so none of it clips. Styled by `.sound-*` and
+ * the surfaces' sections.
  */
 export function SoundPanel({
   bands,
@@ -120,6 +141,8 @@ export function SoundPanel({
 }: SoundPanelProps) {
   const ids = useId()
   const [saving, setSaving] = useState(false)
+  // The band the detail line explains: the last one pointed at or focused.
+  const [explainedBand, setExplainedBand] = useState<number | null>(null)
   const saveRef = useRef<HTMLButtonElement>(null)
   // The form closed: focus goes back to the way to save, once it is drawn again.
   const formClosed = useRef(false)
@@ -195,10 +218,20 @@ export function SoundPanel({
             </button>
           </div>
         )}
+        <div className="sound-explain">
+          {activePreset?.description && <p className="surface-hint">{activePreset.description}</p>}
+          <p className="sound-summary">{describeCurve(bands)}</p>
+        </div>
         <div className="sound-bank" role="group" aria-label="Bands">
           <EqGraph bands={bands} sampleRate={sampleRate ?? DESCRIBED_SAMPLE_RATE} spectrum={spectrum} />
           {bands.map((band, index) => (
-            <div key={band.frequency} className="sound-band">
+            <div
+              key={band.frequency}
+              className="sound-band"
+              data-explained={explainedBand === index || undefined}
+              onPointerEnter={() => setExplainedBand(index)}
+              onFocus={() => setExplainedBand(index)}
+            >
               <GainInput band={band} onCommit={(gain) => onBandChange(index, gain)} />
               <CenterFader
                 className="sound-band-fader"
@@ -210,12 +243,14 @@ export function SoundPanel({
                 label={`${formatFrequency(band.frequency)} Hz`}
                 valueText={`${formatDb(band.gain)} dB`}
               />
-              <span className="sound-band-label type-data" aria-hidden="true">
-                {formatFrequency(band.frequency)}
+              <span className="sound-band-caption" aria-hidden="true">
+                <span className="sound-band-label type-data">{formatFrequency(band.frequency)}</span>
+                <span className="sound-band-name">{bandRole(band.frequency)?.name}</span>
               </span>
             </div>
           ))}
         </div>
+        <BandDetail band={explainedBand === null ? undefined : bands[explainedBand]} />
         <div className="sound-preamp">
           <span className="surface-heading" aria-hidden="true">
             Preamp
