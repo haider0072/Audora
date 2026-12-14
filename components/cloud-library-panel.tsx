@@ -106,13 +106,13 @@ export function CloudLibraryPanel({ cloud, songs }: CloudLibraryPanelProps) {
           ) : null}
         </div>
         <p className="surface-hint">
-          Cloud songs stream on demand; nothing is stored on this device. Uploads appear here as soon as they
-          have been read.
+          Cloud songs stream on demand. To keep one on this device, choose Save to this device in its menu.
+          Uploads appear here as soon as they have been read.
         </p>
         {cloud.error ? <CloudError message={cloud.error} /> : null}
       </div>
 
-      {cloud.status === "ready" ? <CloudUploadSection songs={songs} /> : null}
+      {cloud.status === "ready" ? <CloudUploadSection songs={songs} onUpload={cloud.upload} /> : null}
 
       <div className="surface-section">
         <div className="surface-actions">

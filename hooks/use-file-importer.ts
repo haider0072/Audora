@@ -1,13 +1,13 @@
 import { useState, useRef, useCallback } from "react"
 import { toast } from "@/hooks/use-toast"
-import { MetadataExtractor } from "@/lib/metadata-extractor"
-import { PlaylistStorage } from "@/lib/playlist-storage"
-import { storedArtRef } from "@/lib/album-art-ref"
 import { StorageFullError } from "@/lib/storage-quota"
 import { isSupportedAudioFile } from "@/lib/audio-formats"
 import type { Song } from "@/lib/song"
+import { HeldCopies } from "@/lib/song-copies"
+import { storeLocalSong } from "@/lib/store-local-song"
 
 export interface UseFileImporterOptions {
+  /** Every song kept, which new files are checked against. */
   songs: Song[]
   onSongsAdded?: (newSongs: Song[]) => void
 }
@@ -90,6 +90,8 @@ export function useFileImporter(options: UseFileImporterOptions): UseFileImporte
           .map((s) => s.file?.size)
           .filter((size): size is number => typeof size === "number" && size > 0)
       )
+      // And the same audio with other tags, once a file has been read.
+      const held = new HeldCopies(songs.filter((s) => s.file))
 
       // Process files in batches
       for (let i = 0; i < validFiles.length; i += BATCH_SIZE) {
@@ -110,39 +112,11 @@ export function useFileImporter(options: UseFileImporterOptions): UseFileImporte
             return null
           }
 
-          let albumArtUrl: string | undefined
           try {
-            // Extract metadata (pure binary — no Audio element, works in background tabs)
-            const metadata = await MetadataExtractor.extractMetadata(file)
-            albumArtUrl = metadata.albumArt
-            // Loudness analysis deferred to first playback (uses OfflineAudioContext
-            // which gets throttled in background tabs, blocking import)
-            const song: Song = { ...metadata, id: songId, file, url: "" }
-
-            // Store in IndexedDB
-            await PlaylistStorage.storeSongFile(songId, file)
-
-            if (metadata.albumArt) {
-              await PlaylistStorage.storeAlbumArt(songId, metadata.albumArt)
-              // The extractor's object URL was only a vehicle for the bytes.
-              // The song keeps a reference instead, so an import of a thousand
-              // files leaves a thousand references behind rather than a
-              // thousand live URLs, each pinning its blob.
-              song.albumArt = storedArtRef(songId)
-              URL.revokeObjectURL(metadata.albumArt)
-              albumArtUrl = undefined
-            }
-
+            const song = await storeLocalSong(songId, file, held)
+            if (!song) duplicates.push(file.name)
             return song
           } catch (error) {
-            // The song is dropped on every path below, so release the album-art
-            // object URL the metadata extractor created here rather than in each
-            // branch — nothing else owns it, and a storage-full import would
-            // otherwise leak one URL per remaining file.
-            if (albumArtUrl?.startsWith("blob:")) {
-              URL.revokeObjectURL(albumArtUrl)
-            }
-
             if (error instanceof StorageFullError) {
               storageFull = true
               storageError = error

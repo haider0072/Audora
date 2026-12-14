@@ -7,7 +7,6 @@ import { Progress } from "@/components/ui/progress"
 import { AUDIO_FILE_ACCEPT, isAudioFileName } from "@/lib/cloud/audio-files"
 import { cloudUploads, type UploadSnapshot } from "@/lib/cloud/upload-queue"
 import { formatBytes } from "@/lib/storage-quota"
-import { trackSyncKey } from "@/lib/sync/song-match"
 
 /**
  * Uploading to the cloud library: a folder, loose files, or every song this
@@ -31,34 +30,31 @@ function formatRemaining(seconds: number): string {
 
 interface CloudUploadSectionProps {
   songs: readonly Song[]
+  /** Sends files the cloud lacks, and returns how many of them were audio. */
+  onUpload: (files: Iterable<File>) => number
 }
 
-export function CloudUploadSection({ songs }: CloudUploadSectionProps) {
+export function CloudUploadSection({ songs, onUpload }: CloudUploadSectionProps) {
   const headingId = useId()
   const uploads = useSyncExternalStore(cloudUploads.subscribe, cloudUploads.getSnapshot, cloudUploads.getSnapshot)
   const folderInput = useRef<HTMLInputElement>(null)
   const filesInput = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  // What the cloud already holds, and the songs only this device has.
-  const { inCloud, localOnly, localOnlyBytes } = useMemo(() => {
-    const inCloud = new Set<string>()
+  // The songs only this device has. One cut short is not worth sending.
+  const { localOnly, localOnlyBytes } = useMemo(() => {
     const localOnly: File[] = []
     let localOnlyBytes = 0
     for (const song of songs) {
-      if (song.cloud) {
-        const track = trackSyncKey(song)
-        if (track) inCloud.add(track)
-      } else if (song.file && isAudioFileName(song.file.name)) {
-        localOnly.push(song.file)
-        localOnlyBytes += song.file.size
-      }
+      if (song.cloud || song.incomplete || !song.file || !isAudioFileName(song.file.name)) continue
+      localOnly.push(song.file)
+      localOnlyBytes += song.file.size
     }
-    return { inCloud, localOnly, localOnlyBytes }
+    return { localOnly, localOnlyBytes }
   }, [songs])
 
   const upload = (files: Iterable<File>) => {
-    const audio = cloudUploads.add(files, (track) => inCloud.has(track))
+    const audio = onUpload(files)
     setNotice(audio === 0 ? "No music files there — pick FLAC, MP3, M4A, AAC, WAV, OGG or Opus." : null)
   }
 

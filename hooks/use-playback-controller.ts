@@ -121,7 +121,8 @@ export function usePlaybackController({
     isPlaying, setIsPlaying, playPromiseRef, initializeAudioContext, play, pause, sampleRate,
     applyNormalization, preloadNextSong, swapToPreloaded, resetGaplessState, isPreloaded, crossfadeTo,
   } = engine
-  const { currentSong, setCurrentSong, setSongs, sortedSongs, getNextSong, getPreviousSong, notifySongSelected } = playlist
+  const { currentSong, setCurrentSong, setSongs, storedSongs, sortedSongs, getNextSong, getPreviousSong, notifySongSelected } =
+    playlist
 
   /** The song picked but not yet heard. */
   const [pendingSong, setPendingSong] = useState<Song | null>(null)
@@ -391,11 +392,12 @@ export function usePlaybackController({
   )
 
   // The saved song, while it waits for the cloud library to bring it. A song
-  // picked in the meantime wins over it.
+  // picked in the meantime wins over it. Looked for among every copy kept: the
+  // library may show another copy of it since.
   const [awaitedSongId, setAwaitedSongId] = useState<string | null>(null)
   if (awaitedSongId && (currentSong || pendingSong)) setAwaitedSongId(null)
   const awaitedSong =
-    awaitedSongId && !currentSong && !pendingSong ? sortedSongs.find((song) => song.id === awaitedSongId) : undefined
+    awaitedSongId && !currentSong && !pendingSong ? storedSongs.find((song) => song.id === awaitedSongId) : undefined
 
   useEffect(() => {
     if (awaitedSong) restoreSong(awaitedSong)

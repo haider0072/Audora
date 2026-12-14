@@ -1,14 +1,15 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { Song } from "@/lib/song"
 import { clearLibrarySnapshot, readLibrarySnapshot, saveLibrarySnapshot } from "@/lib/cloud/library-snapshot"
-import { mergeCloudLibrary } from "@/lib/cloud/merge"
+import { cloudTrackKeys, mergeCloudLibrary } from "@/lib/cloud/merge"
 import { preconnect } from "@/lib/cloud/preconnect"
 import { readError } from "@/lib/cloud/response-error"
 import { prefetchThumbnails } from "@/lib/cloud/thumbnail-prefetch"
 import { cloudUploads } from "@/lib/cloud/upload-queue"
+import { onePerSong } from "@/lib/song-copies"
 import type { CloudIndexResponse, CloudLibraryResponse, CloudSong } from "@/lib/cloud/types"
 
 /**
@@ -33,13 +34,14 @@ const REFRESH_AFTER_MS = 12 * 60 * 60 * 1000
 export interface UseCloudLibraryOptions {
   /** False until the local library has been restored; merging earlier would be overwritten. */
   isReady: boolean
-  /** Local list length, so songs added later are re-checked against the cloud. */
-  songCount: number
+  /** Every song kept, so ones added or read later are re-checked against the cloud. */
+  songs: readonly Song[]
   setSongs: (update: (previous: Song[]) => Song[]) => void
 }
 
 export interface UseCloudLibraryReturn {
   status: CloudLibraryStatus
+  /** Songs in the cloud, each counted once however many copies it has there. */
   songCount: number
   /** Uploads not yet indexed. Non-zero while indexing runs. */
   pending: number
@@ -50,14 +52,15 @@ export interface UseCloudLibraryReturn {
   /** Fetch the listing again — or, while one is in flight, once more after it. */
   refresh: () => void
   /**
-   * Send files up to the cloud library, while this device is signed in to it.
-   * Otherwise nothing is sent: the files stay on this device, and Sync now in
-   * the cloud panel sends them once it is signed in.
+   * Send files up to the cloud library, while this device is signed in to it,
+   * leaving out the ones it holds. Otherwise nothing is sent: the files stay
+   * on this device, and Sync now in the cloud panel sends them once it is
+   * signed in. Returns how many of `files` were audio.
    */
-  upload: (files: Iterable<File>) => void
+  upload: (files: Iterable<File>) => number
 }
 
-export function useCloudLibrary({ isReady, songCount, setSongs }: UseCloudLibraryOptions): UseCloudLibraryReturn {
+export function useCloudLibrary({ isReady, songs, setSongs }: UseCloudLibraryOptions): UseCloudLibraryReturn {
   const [status, setStatus] = useState<CloudLibraryStatus>("loading")
   const [cloudSongs, setCloudSongs] = useState<CloudSong[]>([])
   const [pending, setPending] = useState(0)
@@ -186,7 +189,7 @@ export function useCloudLibrary({ isReady, songCount, setSongs }: UseCloudLibrar
   useEffect(() => {
     if (!isReady) return
     setSongs((previous) => mergeCloudLibrary(previous, cloudSongs))
-  }, [isReady, songCount, cloudSongs, setSongs])
+  }, [isReady, songs, cloudSongs, setSongs])
 
   const signIn = useCallback(
     async (password: string) => {
@@ -231,12 +234,13 @@ export function useCloudLibrary({ isReady, songCount, setSongs }: UseCloudLibrar
     else void load()
   }, [load])
 
+  const keys = useMemo(() => cloudTrackKeys(cloudSongs), [cloudSongs])
   const upload = useCallback(
-    (files: Iterable<File>) => {
-      if (status === "ready") cloudUploads.add(files)
-    },
-    [status],
+    (files: Iterable<File>) => (status === "ready" ? cloudUploads.add(files, (key) => keys.has(key)) : 0),
+    [status, keys],
   )
 
-  return { status, songCount: cloudSongs.length, pending, error, signIn, signOut, refresh, upload }
+  const uniqueSongs = useMemo(() => onePerSong([...cloudSongs]).length, [cloudSongs])
+
+  return { status, songCount: uniqueSongs, pending, error, signIn, signOut, refresh, upload }
 }

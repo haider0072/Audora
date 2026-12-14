@@ -1,19 +1,24 @@
+import { readAudioIdentity, type AudioIdentity } from "@/lib/audio-identity"
 import { allowedCoverUrl, fetchCover } from "@/lib/cover-art-url"
 import {
   downloadContentType,
   downloadExtension,
   downloadFileName,
+  downloadFileNames,
   downloadTags,
+  songNameOf,
   type DownloadExtension,
   type DownloadTrack,
 } from "@/lib/download-file"
 import { withFlacMetadata, type FlacPicture } from "@/lib/flac-art-embedder"
 import { fetchLucidaTrackAudio } from "@/lib/lucida-client"
 import { decodeId } from "@/lib/lucida-ids"
+import { rangeOf } from "@/lib/stream-info"
 
 import { audioContentType } from "./audio-files"
 import { AUDIO_SIGNATURE_BYTES, looksLikeAudio } from "./audio-signature"
 import type { CloudConfig } from "./config"
+import { findByAudio, findByName, readHeldSongs } from "./held-songs"
 import { R2Client } from "./r2"
 import type { CloudImportResult } from "./types"
 import { placeUpload } from "./uploads"
@@ -26,6 +31,11 @@ import { placeUpload } from "./uploads"
  * the browser's connection. It is named and tagged exactly as a download to
  * the device is, and placed by the same rule as an upload, so the library
  * takes either copy of a track as the same one.
+ *
+ * A song the library already holds is not stored again. It is looked for by
+ * name before anything is fetched, and by its audio once it has been: the
+ * same recording goes by other names elsewhere, and another save of it may
+ * have finished meanwhile.
  *
  * The whole file is held in memory while it is tagged, so the function's
  * memory bounds how large a song can be saved this way: hundreds of
@@ -52,11 +62,17 @@ export async function importTrack(
   const source = decodeId(track.id)
   if (source?.k !== "t") throw new CloudImportError("Not a track this app can fetch", 400)
 
-  const { bytes, extension } = await fetchSong(source.u, signal)
+  const client = new R2Client(config)
+  const names = downloadFileNames(track)
+  const held = findByName(await readHeldSongs(client, names, signal), songNameOf(track))
+  if (held) return { status: "exists", key: held.key }
+
+  const { bytes, extension, identity } = await fetchSong(source.u, signal)
+  const copy = findByAudio(await readHeldSongs(client, names, signal), { ...identity, album: track.albumTitle })
+  if (copy) return { status: "exists", key: copy.key }
+
   const file = extension === "flac" ? withFlacMetadata(bytes, downloadTags(track), await loadCover(track.albumCover)) : bytes
   const name = downloadFileName(track.artist, track.title, extension)
-
-  const client = new R2Client(config)
   const place = await placeUpload(client, name, file.length)
   if (place.status === "exists") return { status: "exists", key: place.key }
 
@@ -66,15 +82,19 @@ export async function importTrack(
   return { status: written ? "stored" : "exists", key: place.key }
 }
 
+/** A song as the source sent it. */
+interface FetchedSong {
+  bytes: Uint8Array<ArrayBuffer>
+  extension: DownloadExtension
+  identity: AudioIdentity
+}
+
 /**
- * The song's bytes from the source, and the type they came as. A failure
- * there is the source's, and is reported as one, so the app can tell it
- * apart from the cloud's.
+ * The song's bytes from the source, the type they came as, and which audio
+ * they hold. A failure there is the source's, and is reported as one, so the
+ * app can tell it apart from the cloud's. So is a song that stops halfway.
  */
-async function fetchSong(
-  url: string,
-  signal: AbortSignal,
-): Promise<{ bytes: Uint8Array<ArrayBuffer>; extension: DownloadExtension }> {
+async function fetchSong(url: string, signal: AbortSignal): Promise<FetchedSong> {
   let audio: Response
   let bytes: Uint8Array<ArrayBuffer>
   try {
@@ -90,7 +110,9 @@ async function fetchSong(
   if (!looksLikeAudio(bytes.subarray(0, AUDIO_SIGNATURE_BYTES))) {
     throw new CloudImportError("The source sent something that is not a song", 502)
   }
-  return { bytes, extension: downloadExtension(downloadContentType(audio.headers)) }
+  const identity = await readAudioIdentity(rangeOf(bytes), bytes.length)
+  if (identity.incomplete) throw new CloudImportError("The source sent only part of the song", 502)
+  return { bytes, extension: downloadExtension(downloadContentType(audio.headers)), identity }
 }
 
 /**

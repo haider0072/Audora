@@ -1,3 +1,5 @@
+import type { AudioIdentity } from "@/lib/audio-identity"
+
 /**
  * Shapes shared by the cloud library's server routes and its client.
  *
@@ -6,7 +8,7 @@
  */
 
 /** Everything the client needs to list and play one cloud song. */
-export interface CloudSong {
+export interface CloudSong extends AudioIdentity {
   /** Stable id derived from the object key; prefixed so it never collides with a local id. */
   id: string
   /** Object key in the bucket, e.g. `library/Artist/Album/01 Song.flac`. */

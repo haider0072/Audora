@@ -16,7 +16,7 @@ import {
   focusSheetOnOpen,
 } from "@/components/ui/sheet"
 import { AddMusicMenu } from "@/components/desktop/add-music-menu"
-import { CloudButton, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
+import { CloudButton, DeviceSavesStatus, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
 import { NowStage } from "@/components/desktop/now-stage"
 import { SearchField } from "@/components/desktop/search-field"
 import { SearchPane } from "@/components/desktop/search-pane"
@@ -63,12 +63,14 @@ import { withViewTransition } from "@/lib/view-transition"
 import { SyncPanel } from "@/components/sync-panel"
 import { CloudLibraryPanel } from "@/components/cloud-library-panel"
 import { useCloudLibrary } from "@/hooks/use-cloud-library"
+import { useDeviceSaves } from "@/hooks/use-device-saves"
 import { useStreamInfoBackfill } from "@/hooks/use-stream-info-backfill"
 import { useCloudUploadSync } from "@/hooks/use-cloud-upload-sync"
 import { useDownloadTarget } from "@/hooks/use-download-target"
 import { useDeviceSync } from "@/hooks/use-device-sync"
 import type { SyncPlaybackAdapter } from "@/hooks/use-sync-playback"
 import { findTrackByKey, trackLabel, trackSyncKey } from "@/lib/sync/song-match"
+import { withSong } from "@/lib/song"
 import { releaseMediaUrl } from "@/lib/media-source"
 
 /** Auto-advance crossfade (song ends on its own). 0 = gapless, no overlap. */
@@ -149,17 +151,22 @@ export default function EnhancedMusicPlayer() {
     },
   })
   const {
-    songs, setSongs, currentSong,
+    songs, storedSongs, setSongs, currentSong,
     shuffleMode, setShuffleMode, viewMode, setViewMode,
     sortedSongs, peekNextSong,
-    toggleShuffle, removeSong, resetPlaylist, playNext, addToQueue,
+    toggleShuffle, removeSong, removeFiles, resetPlaylist, playNext, addToQueue,
   } = playlist
-  const libraryActions = useMemo(() => ({ playNext, addToQueue, removeSong }), [playNext, addToQueue, removeSong])
+  const deviceSaves = useDeviceSaves(setSongs)
+  const { save: saveToDevice } = deviceSaves
+  const libraryActions = useMemo(
+    () => ({ playNext, addToQueue, removeSong, saveToDevice }),
+    [playNext, addToQueue, removeSong, saveToDevice],
+  )
 
   // The cloud library, which waits for the saved library to be restored, comes
   // before the online search, whose downloads go up to it.
   const { isInitialized, isRestoringPlaylist, restorePlaylist, savePlaylist } = usePlaylistPersistence()
-  const cloud = useCloudLibrary({ isReady: isInitialized, songCount: songs.length, setSongs })
+  const cloud = useCloudLibrary({ isReady: isInitialized, songs: storedSongs, setSongs })
   useCloudUploadSync(cloud.refresh)
   const [downloadTarget, setDownloadTarget] = useDownloadTarget()
 
@@ -167,7 +174,7 @@ export default function EnhancedMusicPlayer() {
   const tidalSearch = useTidalSearch({
     songs,
     onSongDownloaded: (newSong) => {
-      setSongs((prev) => [...prev, newSong])
+      setSongs((prev) => withSong(prev, newSong))
       // Downloads go up to the cloud library too, so the other devices get them.
       if (newSong.file) cloud.upload([newSong.file])
     },
@@ -296,11 +303,11 @@ export default function EnhancedMusicPlayer() {
     isLoadingSongs, loadingProgress, fileInputRef, folderInputRef,
     handleFileUpload, handleFolderUpload, addSongsToPlaylist,
   } = useFileImporter({
-    songs,
+    songs: storedSongs,
     onSongsAdded: (newSongs) => setSongs((prev) => [...prev, ...newSongs]),
   })
 
-  useStreamInfoBackfill(songs, setSongs)
+  useStreamInfoBackfill(storedSongs, setSongs)
   useWarmNextSong(currentSong?.id, isPlaying, peekNextSong)
 
   // Folder sync hook
@@ -310,7 +317,7 @@ export default function EnhancedMusicPlayer() {
     syncInputRef,
     handleFolderSync,
   } = useFolderSync({
-    songs,
+    songs: storedSongs,
     onSongsAdded: (newSongs) => setSongs((prev) => [...prev, ...newSongs]),
     onSongsRemoved: (removedIds) => {
       const count = removedIds.length
@@ -321,7 +328,7 @@ export default function EnhancedMusicPlayer() {
           <ToastAction
             altText="Remove songs"
             onClick={() => {
-              removedIds.forEach((id) => removeSong(id))
+              void removeFiles(removedIds)
             }}
           >
             Remove
@@ -333,11 +340,11 @@ export default function EnhancedMusicPlayer() {
 
   // Auto-save playlist data
   const persistenceData = useMemo(() => ({
-    songs, currentSongId: currentSong?.id, equalizerBands,
+    songs: storedSongs, currentSongId: currentSong?.id, equalizerBands,
     eqPresets: customEqPresets, activeEqPresetId,
     volume: volume[0], shuffleMode, viewMode, showEqualizer, crossfadeDuration: CROSSFADE_AUTO_SECONDS,
     normalizationEnabled, preampDb,
-  }), [songs, currentSong?.id, equalizerBands, customEqPresets, activeEqPresetId, volume, shuffleMode, viewMode, showEqualizer, normalizationEnabled, preampDb])
+  }), [storedSongs, currentSong?.id, equalizerBands, customEqPresets, activeEqPresetId, volume, shuffleMode, viewMode, showEqualizer, normalizationEnabled, preampDb])
 
   useAutoSave(persistenceData, isInitialized, isRestoringPlaylist, savePlaylist)
 
@@ -389,7 +396,8 @@ export default function EnhancedMusicPlayer() {
     isPlaying: () => isPlaying,
     getOutputLatency: () => audioContextRef.current?.outputLatency ?? 0,
     selectTrackByKey: async (key) => {
-      const song = findTrackByKey(songs, key)
+      // Among every copy kept: the other device may be playing one this library leaves out.
+      const song = findTrackByKey(storedSongs, key)
       if (!song) return false
       await selectSong(song)
       return true
@@ -400,7 +408,7 @@ export default function EnhancedMusicPlayer() {
     pause,
     seek,
     setRate: setPlaybackRate,
-  }), [currentSong, songs, isPlaying, getPosition, audioContextRef, selectSong, startPlayback, pause, seek, setPlaybackRate])
+  }), [currentSong, storedSongs, isPlaying, getPosition, audioContextRef, selectSong, startPlayback, pause, seek, setPlaybackRate])
 
   const sync = useDeviceSync({ adapter: syncAdapter })
   const { isConnected: syncConnected, role: syncRole, broadcast: syncBroadcast } = sync
@@ -471,7 +479,7 @@ export default function EnhancedMusicPlayer() {
   // Cleanup Object URLs and caches on unmount
   useEffect(() => {
     return () => {
-      songs.forEach((song) => releaseMediaUrl(song.url))
+      storedSongs.forEach((song) => releaseMediaUrl(song.url))
       AlbumArtCache.clearCache()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- intentional: cleanup only on unmount
@@ -564,6 +572,7 @@ export default function EnhancedMusicPlayer() {
         <ViewModeToggle value={viewMode} onChange={setViewMode} />
         <SearchButton ref={searchButtonRef} onOpen={panes.startSearch} />
         <DownloadsButton count={downloads} onOpen={panes.showOnline} />
+        <DeviceSavesStatus remaining={deviceSaves.remaining} progress={deviceSaves.progress} />
         <CloudButton status={cloud.status} onOpen={openCloud} />
         <AddMusicMenu
           busy={libraryBusy}

@@ -37,6 +37,7 @@ const trackSchema: z.ZodType<DownloadTrack, z.ZodTypeDef, unknown> = z
     discNumber: detail(z.number().int().nonnegative()),
     copyright: detail(TEXT),
     isrc: detail(TEXT),
+    duration: detail(z.number().nonnegative()),
   })
   .strict()
 

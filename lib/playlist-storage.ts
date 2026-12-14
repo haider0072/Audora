@@ -1,3 +1,4 @@
+import type { AudioIdentity } from "./audio-identity"
 import {
   artBlobKey,
   artPointerKey,
@@ -26,9 +27,10 @@ import {
   withQuotaRejection,
   type QuotaStatus,
 } from "./storage-quota"
+import { toHex } from "./stream-info"
 import type { EqualizedLoudness } from "./song"
 
-interface StoredSong {
+interface StoredSong extends AudioIdentity {
   id: string
   title?: string
   artist?: string
@@ -285,9 +287,7 @@ export class PlaylistStorage {
 
     try {
       const digest = await subtle.digest("SHA-256", await blob.arrayBuffer())
-      return Array.from(new Uint8Array(digest))
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("")
+      return toHex(new Uint8Array(digest))
     } catch (error) {
       console.error("Error hashing album art:", error)
       return null

@@ -1,5 +1,6 @@
 import { makeUploadName } from "@/lib/cloud/upload-rules"
 import type { FlacMetadata } from "@/lib/flac-art-embedder"
+import type { SongName } from "@/lib/song-copies"
 import type { TidalTrack } from "@/lib/tidal-types"
 
 /**
@@ -30,13 +31,15 @@ export interface DownloadTrack {
   discNumber?: number
   copyright?: string
   isrc?: string
+  /** Seconds. Not a tag: it tells two songs of one name on one album apart. */
+  duration?: number
 }
 
 /** The part of a catalog track that saving it needs, as the app sends it to the cloud import. */
 export function downloadTrack(track: TidalTrack): DownloadTrack {
-  const { id, title, artist, albumTitle, albumCover, releaseDate, genre, trackNumber, discNumber, copyright, isrc } =
-    track
-  return { id, title, artist, albumTitle, albumCover, releaseDate, genre, trackNumber, discNumber, copyright, isrc }
+  const { id, title, artist, albumTitle, albumCover, releaseDate, genre, trackNumber, discNumber } = track
+  const { copyright, isrc, duration } = track
+  return { id, title, artist, albumTitle, albumCover, releaseDate, genre, trackNumber, discNumber, copyright, isrc, duration }
 }
 
 /**
@@ -58,6 +61,11 @@ export function downloadFileName(artist: string, title: string, extension: Downl
 /** Every name a track's download may be saved under: one for each type it may arrive as. */
 export function downloadFileNames(track: Pick<DownloadTrack, "artist" | "title">): string[] {
   return DOWNLOAD_EXTENSIONS.map((extension) => downloadFileName(track.artist, track.title, extension))
+}
+
+/** What names the song a track is, to look for it among the ones already there. */
+export function songNameOf(track: Pick<DownloadTrack, "title" | "artist" | "albumTitle" | "duration">): SongName {
+  return { title: track.title, artist: track.artist, album: track.albumTitle, duration: track.duration }
 }
 
 /** The tags a download carries: the catalog's own, as Vorbis comments. */

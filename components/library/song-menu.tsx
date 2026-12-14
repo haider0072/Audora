@@ -1,7 +1,7 @@
 "use client"
 
 import type { ComponentType, ReactNode } from "react"
-import { Disc3, ListEnd, ListMinus, ListPlus, Trash2, User } from "lucide-react"
+import { ArrowDownToLine, Disc3, ListEnd, ListMinus, ListPlus, Trash2, User } from "lucide-react"
 
 import type { Song } from "@/lib/song"
 import { isCloudOnlySong } from "@/lib/cloud/merge"
@@ -17,6 +17,8 @@ export interface SongActions {
   dequeue?: (song: Song) => void
   goToArtist?: (song: Song) => void
   goToAlbum?: (song: Song) => void
+  /** Keep a song that lives only in the cloud library on this device too. */
+  saveToDevice?: (song: Song) => void
   /** Remove the song from the library, and this device. */
   remove?: (song: Song) => void
 }
@@ -37,11 +39,12 @@ interface SongMenuItemsProps {
 
 /**
  * The song menu's items, for the ⋯ dropdown and the right-click menu alike.
- * A song only in the cloud library has nothing on this device to remove, so
- * it is not offered.
+ * A song only in the cloud library can be saved to this device; it has nothing
+ * here to remove, so that is offered for the others.
  */
 export function SongMenuItems({ song, actions, Item, Separator }: SongMenuItemsProps) {
-  const { dequeue, goToArtist, goToAlbum, remove } = actions
+  const { dequeue, goToArtist, goToAlbum, saveToDevice, remove } = actions
+  const cloudOnly = isCloudOnlySong(song)
   return (
     <>
       <Item onSelect={() => actions.playNext(song)}>
@@ -71,12 +74,21 @@ export function SongMenuItems({ song, actions, Item, Separator }: SongMenuItemsP
           Go to album
         </Item>
       )}
-      {remove && !isCloudOnlySong(song) && (
+      {saveToDevice && cloudOnly && (
+        <>
+          <Separator />
+          <Item onSelect={() => saveToDevice(song)}>
+            <ArrowDownToLine />
+            Save to this device
+          </Item>
+        </>
+      )}
+      {remove && !cloudOnly && (
         <>
           <Separator />
           <Item onSelect={() => remove(song)} className="menu-item-danger">
             <Trash2 />
-            Remove
+            {song.cloud ? "Remove from this device" : "Remove"}
           </Item>
         </>
       )}

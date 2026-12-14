@@ -9,6 +9,7 @@ import { StatusLed } from "@/components/desktop/status-led"
 import { ProgressRing } from "@/components/player/progress-ring"
 import { TransportButton } from "@/components/player/transport-button"
 import type { CloudLibraryStatus } from "@/hooks/use-cloud-library"
+import type { DeviceSaves } from "@/hooks/use-device-saves"
 import { searchShortcut } from "@/hooks/use-search-shortcut"
 import { cloudUploads } from "@/lib/cloud/upload-queue"
 import { formatCount } from "@/lib/utils"
@@ -74,5 +75,17 @@ export function DownloadsButton({ count, onOpen }: { count: number; onOpen: () =
       <span>Downloading</span>
       <span className="type-data">{count}</span>
     </button>
+  )
+}
+
+/** How far the songs being saved from the cloud library to this device have come, among the tools while there are any. */
+export function DeviceSavesStatus({ remaining, progress }: Pick<DeviceSaves, "remaining" | "progress">) {
+  if (remaining === 0) return null
+  return (
+    <p className="tool-words" title={`${formatCount(remaining, "song")} left to save to this device`}>
+      <BusyArc />
+      <span>Saving</span>
+      <span className="type-data">{Math.round(progress * 100)}%</span>
+    </p>
   )
 }

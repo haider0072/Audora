@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 
+import { readAudioIdentity } from "@/lib/audio-identity"
 import { MetadataExtractor } from "@/lib/metadata-extractor"
 import { runBounded } from "@/lib/run-bounded"
 import { readStreamDetails } from "@/lib/stream-info"
@@ -11,13 +12,13 @@ import { readJson, updateJson } from "./json-object"
 import {
   ART_PREFIX,
   ENTRY_FORMAT,
-  canAddStreamInfo,
   isOutdated,
+  lacksOnlyHeaders,
   parseLibraryIndex,
   type IndexEntry,
   type LibraryIndex,
 } from "./library-index-schema"
-import { LIBRARY_PREFIX, isAudioKey } from "./library-keys"
+import { INDEX_KEY, LIBRARY_PREFIX, fileNameOfKey, isAudioKey } from "./library-keys"
 import type { R2Object } from "./list-parse"
 import { R2Client } from "./r2"
 import { R2HeaderSource, R2RangeSource } from "./r2-source"
@@ -37,9 +38,6 @@ import type { CloudIndexResponse, CloudLibraryResponse, CloudSong } from "./type
  * re-uploaded file has a new ETag and is simply read again. Index entries for
  * objects that have disappeared are dropped on the next indexing pass.
  */
-
-const INDEX_KEY = "index/library-v1.json"
-
 
 /** SigV4 allows at most seven days. */
 const URL_LIFETIME_SECONDS = 7 * 24 * 60 * 60
@@ -65,10 +63,6 @@ const INDEX_ABORT_AFTER_MS = 35_000
 /** Stable, opaque, and never equal to a local song id. */
 export function cloudSongId(key: string): string {
   return `cloud:${createHash("sha256").update(key).digest("hex").slice(0, 32)}`
-}
-
-function fileNameOf(key: string): string {
-  return key.slice(key.lastIndexOf("/") + 1)
 }
 
 /** Rendered covers never change behind a key, so browsers may keep them for good. */
@@ -133,8 +127,10 @@ export async function getLibrary(config: CloudConfig, now: number = Date.now()):
         ...entry.tags,
         id: cloudSongId(object.key),
         key: object.key,
-        fileName: fileNameOf(object.key),
+        fileName: fileNameOfKey(object.key),
         fileSize: object.size,
+        audioId: entry.audioId,
+        incomplete: entry.incomplete,
         streamUrl,
         artUrl,
         thumbUrl,
@@ -153,7 +149,7 @@ export async function getLibrary(config: CloudConfig, now: number = Date.now()):
 }
 
 async function indexObject(client: R2Client, object: R2Object, signal: AbortSignal): Promise<IndexEntry> {
-  const name = fileNameOf(object.key)
+  const name = fileNameOfKey(object.key)
   const source = new R2RangeSource(client, object.key, name, object.size, signal)
 
   const head = new Uint8Array(await source.slice(0, AUDIO_SIGNATURE_BYTES).arrayBuffer())
@@ -162,7 +158,11 @@ async function indexObject(client: R2Client, object: R2Object, signal: AbortSign
     return { etag: object.etag, size: object.size, tags: {}, rejected: true }
   }
 
-  const { metadata, albumArt } = await MetadataExtractor.extractFromSource(source)
+  // The identity reads both ends of the file, which `source` would fill in between.
+  const [{ metadata, albumArt }, identity] = await Promise.all([
+    MetadataExtractor.extractFromSource(source),
+    readAudioIdentity(new R2HeaderSource(client, object.key, object.size, signal), object.size),
+  ])
 
   const rendered = albumArt && albumArt.data.length > 0 ? await renderCovers(albumArt.data) : null
   let covers: IndexEntry["covers"]
@@ -195,19 +195,20 @@ async function indexObject(client: R2Client, object: R2Object, signal: AbortSign
       bitDepth: metadata.bitDepth,
       format: metadata.format,
     },
+    ...identity,
     covers,
   }
 }
 
 /**
- * Bring an entry that lacks only stream info up to date. Its tags and covers
- * are already right, so only headers are read — the head of the file and,
- * for FLAC, each metadata block's 4-byte header, to find where the audio
- * starts and so its bitrate without the cover — and no cover is rendered or
- * written again. A file with no stream info to give (MP3, say) is current all
- * the same, so it is never read for this again.
+ * Bring an entry that lacks only what its file's headers say up to date. Its
+ * tags and covers are already right, so only headers are read — the head of
+ * the file, for FLAC each metadata block's 4-byte header, to find where the
+ * audio starts, and the audio's first and last frames — and no cover is
+ * rendered or written again. A file whose headers say nothing more (MP3, say)
+ * is current all the same, so it is never read for this again.
  */
-async function addStreamInfo(
+async function addHeaderDetails(
   client: R2Client,
   object: R2Object,
   entry: IndexEntry,
@@ -217,6 +218,7 @@ async function addStreamInfo(
   const stream = await readStreamDetails(source, object.size, entry.tags.duration)
   return {
     ...entry,
+    ...(await readAudioIdentity(source, object.size)),
     format: ENTRY_FORMAT,
     tags: {
       ...entry.tags,
@@ -259,8 +261,8 @@ export async function indexPending(config: CloudConfig): Promise<CloudIndexRespo
       try {
         const entry = index.entries[object.key]
         fresh[object.key] =
-          isCurrent(entry, object) && canAddStreamInfo(entry)
-            ? await addStreamInfo(client, object, entry, abandon)
+          isCurrent(entry, object) && lacksOnlyHeaders(entry)
+            ? await addHeaderDetails(client, object, entry, abandon)
             : await indexObject(client, object, abandon)
       } catch (error) {
         // One unreadable file must not stall the library; it stays pending and

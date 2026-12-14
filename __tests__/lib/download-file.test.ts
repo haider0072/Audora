@@ -7,6 +7,7 @@ import {
   downloadFileName,
   downloadTags,
   downloadTrack,
+  songNameOf,
 } from "@/lib/download-file"
 import type { TidalTrack } from "@/lib/tidal-types"
 
@@ -41,7 +42,14 @@ describe("downloadTrack", () => {
       discNumber: 1,
       copyright: undefined,
       isrc: "KRA382500001",
+      duration: 199,
     })
+  })
+})
+
+describe("songNameOf", () => {
+  it("names the song as the library does", () => {
+    expect(songNameOf(TRACK)).toEqual({ title: "AMNESIA", artist: "WOODZ", album: "AMNESIA", duration: 199 })
   })
 })
 

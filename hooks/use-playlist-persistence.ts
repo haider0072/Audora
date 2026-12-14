@@ -251,6 +251,8 @@ export function usePlaylistPersistence(
       bitrate: song.bitrate,
       sampleRate: song.sampleRate,
       bitDepth: song.bitDepth,
+      audioId: song.audioId,
+      incomplete: song.incomplete,
       duration: song.duration,
       albumArt: song.albumArt,
       fileSize: song.file ? song.file.size : (song.fileSize ?? 0),

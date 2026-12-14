@@ -7,7 +7,7 @@ import type { CloudConfig } from "@/lib/cloud/config"
 import { getLibrary, indexPending } from "@/lib/cloud/library-index"
 import { ENTRY_FORMAT } from "@/lib/cloud/library-index-schema"
 import { STREAM_INFO_HEAD_BYTES } from "@/lib/stream-info"
-import { buildFlac } from "@/testing/flac-fixture"
+import { buildFlac, flacFrames } from "@/testing/flac-fixture"
 import { installFakeR2, type FakeR2 } from "@/testing/fake-r2"
 
 const config: CloudConfig = {
@@ -110,6 +110,39 @@ describe("cloud library index", () => {
     expect((await getLibrary(config)).songs[0]).toMatchObject(stream)
   })
 
+  it("records which audio a song holds and whether it is cut short, and serves both", async () => {
+    const md5 = new Array(16).fill(0xab)
+    r2.put("library/Whole.flac", buildFlac({ md5, audio: flacFrames(180) }))
+    r2.put("library/Cut.flac", buildFlac({ md5, audio: flacFrames(30) }))
+    await indexPending(config)
+
+    const audioId = `flac-md5:${"ab".repeat(16)}`
+    const [cut, whole] = (await getLibrary(config)).songs
+    expect(cut).toMatchObject({ fileName: "Cut.flac", audioId, incomplete: true })
+    expect(whole).toMatchObject({ fileName: "Whole.flac", audioId })
+    expect(whole.incomplete).toBeUndefined()
+  })
+
+  it("adds the audio's identity to an entry with stream info, from its headers alone", async () => {
+    const key = "library/Hi.flac"
+    r2.put(key, buildFlac({ md5: new Array(16).fill(0xab), durationSeconds: 1 }))
+    const object = r2.objects.get(key)!
+    const covers = { small: "art/hi-small.webp", large: "art/hi-large.webp" }
+    const tags = { title: "Hi", duration: 1, sampleRate: 44_100, bitDepth: 16 }
+    const entry = { format: 3, etag: object.etag.replace(/"/g, ""), size: object.body.length, tags, covers }
+    r2.put(INDEX_KEY, JSON.stringify({ version: 1, entries: { [key]: entry } }))
+
+    expect(await getLibrary(config)).toMatchObject({ outdated: 1 })
+    await indexPending(config)
+    expect(storedIndex(r2).entries[key]).toMatchObject({
+      format: ENTRY_FORMAT,
+      audioId: `flac-md5:${"ab".repeat(16)}`,
+      tags,
+      covers,
+    })
+    expect(r2.requests.filter((request) => request.startsWith("PUT art/"))).toEqual([])
+  })
+
   describe("an entry from before stream info was read", () => {
     const covers = { small: "art/hi-small.webp", large: "art/hi-large.webp" }
 
@@ -158,6 +191,9 @@ describe("cloud library index", () => {
       expect(r2.ranges.filter((range) => range.key === key)).toEqual([
         { key, start: 0, end: STREAM_INFO_HEAD_BYTES - 1 },
         { key, start: paddingHeader, end: paddingHeader + 3 },
+        // The audio's first frames, for what it is, and its last, for whether it is all there.
+        { key, start: flac.length - 300_000, end: flac.length - 300_000 + 64 * 1024 - 1 },
+        { key, start: flac.length - 128 * 1024, end: flac.length - 1 },
       ])
 
       expect(await getLibrary(config)).toMatchObject({ outdated: 0 })

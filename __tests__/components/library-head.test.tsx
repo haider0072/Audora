@@ -2,7 +2,7 @@ import { createRef } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import { AddMusicMenu } from "@/components/desktop/add-music-menu"
-import { CloudButton, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
+import { CloudButton, DeviceSavesStatus, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
 import { SearchField } from "@/components/desktop/search-field"
 import { SongViews } from "@/components/desktop/song-views"
 import { UpNext } from "@/components/desktop/up-next"
@@ -74,6 +74,18 @@ describe("DownloadsButton", () => {
     expect(button).toHaveAttribute("title", "3 songs downloading")
     fireEvent.click(button)
     expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("DeviceSavesStatus", () => {
+  it("shows how far songs being saved here have come, only while there are any", () => {
+    const { container, rerender } = render(<DeviceSavesStatus remaining={0} progress={0} />)
+    expect(container).toBeEmptyDOMElement()
+
+    rerender(<DeviceSavesStatus remaining={2} progress={0.426} />)
+    const status = screen.getByTitle("2 songs left to save to this device")
+    expect(status).toHaveTextContent(/Saving\s*43%/)
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 })
 

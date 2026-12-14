@@ -6,11 +6,13 @@ import { albumPage, artistPage, type LibraryPage } from "@/lib/library-pages"
 import type { Song } from "@/lib/song"
 import type { SongActions } from "./song-menu"
 
-/** What a song's menu does besides moving around the library: the playlist manager's own actions. */
+/** What the library does with its songs besides playing them and moving around. */
 export interface LibraryActions {
   playNext: (song: Song) => void
   addToQueue: (song: Song) => void
   removeSong: (songId: string) => void
+  /** Keep songs that live only in the cloud library on this device too. */
+  saveToDevice: (songs: readonly Song[]) => void
 }
 
 interface RowActionsOptions {
@@ -37,6 +39,7 @@ export function useRowActions({ onSelect, actions, onOpen, goTo }: RowActionsOpt
     () => ({
       playNext: (song) => latest.current.actions.playNext(song),
       addToQueue: (song) => latest.current.actions.addToQueue(song),
+      saveToDevice: (song) => latest.current.actions.saveToDevice([song]),
       remove: (song) => latest.current.actions.removeSong(song.id),
       goToArtist: artist ? (song) => latest.current.onOpen(artistPage(song)) : undefined,
       goToAlbum: album ? (song) => latest.current.onOpen(albumPage(song)) : undefined,

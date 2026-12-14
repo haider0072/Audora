@@ -763,7 +763,7 @@
     outline-offset: -2px;
   }
   @media (hover: hover) {
-    .tool-words:hover {
+    button.tool-words:hover {
       color: hsl(var(--foreground));
       background-color: hsl(var(--foreground) / 0.07);
       transition-duration: var(--motion-attack);
@@ -2356,6 +2356,24 @@
     width: 15px;
     height: 15px;
     fill: currentColor;
+  }
+  /* Play beside the quieter things an album offers, on one line at one height. */
+  .library-page-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .library-page-actions > .library-page-play {
+    margin-top: 0;
+  }
+  .library-page-actions > .text-button {
+    height: 36px;
+  }
+  .library-page-actions > .text-button > svg {
+    width: 15px;
+    height: 15px;
   }
   .library-page-play:active {
     transform: scale(0.96);

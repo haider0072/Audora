@@ -27,6 +27,10 @@ export interface StreamInfo {
 export interface FlacHeader extends StreamInfo {
   /** Samples per channel in the whole stream; 0 when the encoder did not know. */
   totalSamples: number
+  /** Samples per channel in the largest block of the stream. */
+  maxBlockSize: number
+  /** MD5 of the decoded audio, in hex; null when the encoder left it out. */
+  md5: string | null
 }
 
 export interface WavHeader {
@@ -48,11 +52,18 @@ const WAVE_FORMAT_EXTENSIBLE = 0xfffe
 
 /** "fLaC" + the first block's header + the 34-byte STREAMINFO body. */
 const FLAC_HEADER_BYTES = 42
+const FLAC_MD5_OFFSET = 26
+const MD5_BYTES = 16
 
 function ascii(view: DataView, offset: number, length: number): string {
   let text = ""
   for (let i = 0; i < length; i++) text += String.fromCharCode(view.getUint8(offset + i))
   return text
+}
+
+/** `bytes` as lower-case hex, two digits each. */
+export function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 function viewOf(head: ArrayBuffer | Uint8Array): DataView {
@@ -62,7 +73,8 @@ function viewOf(head: ArrayBuffer | Uint8Array): DataView {
 /**
  * FLAC's STREAMINFO, which the format requires to be the first metadata block.
  * From byte 18: a 20-bit sample rate, 3 bits of channels − 1, 5 bits of bits
- * per sample − 1, then a 36-bit sample count.
+ * per sample − 1, then a 36-bit sample count. The last 16 bytes are the MD5 of
+ * the decoded audio, all zero when the encoder did not work it out.
  */
 export function readFlacHeader(head: ArrayBuffer | Uint8Array): FlacHeader | null {
   const view = viewOf(head)
@@ -72,11 +84,14 @@ export function readFlacHeader(head: ArrayBuffer | Uint8Array): FlacHeader | nul
   const byte = (offset: number) => view.getUint8(offset)
   const sampleRate = (byte(18) << 12) | (byte(19) << 4) | (byte(20) >> 4)
   if (sampleRate === 0) return null
+  const md5 = new Uint8Array(view.buffer, view.byteOffset + FLAC_MD5_OFFSET, MD5_BYTES)
   return {
     sampleRate,
     channels: ((byte(20) >> 1) & 0x07) + 1,
     bitDepth: (((byte(20) & 0x01) << 4) | (byte(21) >> 4)) + 1,
     totalSamples: (byte(21) & 0x0f) * 2 ** 32 + view.getUint32(22),
+    maxBlockSize: view.getUint16(10),
+    md5: md5.some((value) => value !== 0) ? toHex(md5) : null,
   }
 }
 
@@ -208,6 +223,11 @@ export function readMpegFrame(bytes: ArrayBuffer | Uint8Array): MpegFrame | null
 /** A file's bytes by range: a `File`, or a reader over an object in R2. */
 export interface ByteRange {
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> }
+}
+
+/** Bytes already in memory, read by range as a file is. */
+export function rangeOf(bytes: Uint8Array<ArrayBuffer>): ByteRange {
+  return { slice: (start, end) => ({ arrayBuffer: async () => bytes.slice(start, end).buffer }) }
 }
 
 export interface FlacMetadataChain {

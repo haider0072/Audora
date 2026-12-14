@@ -4,6 +4,7 @@
 import type { CloudUploadPlan } from "@/lib/cloud/types"
 import { UploadError, UploadQueue, type UploadTransport } from "@/lib/cloud/upload-queue"
 import { trackSyncKey } from "@/lib/sync/song-match"
+import { buildFlac, flacFrames } from "@/testing/flac-fixture"
 
 interface PendingSend {
   name: string
@@ -69,6 +70,8 @@ function controlledTransport() {
 
 const file = (name: string, size = 100) => new File([new Uint8Array(size)], name)
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** Long enough for real files to have been read as well. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 function setup() {
   const fake = controlledTransport()
@@ -144,6 +147,62 @@ describe("UploadQueue", () => {
     fake.finish("raced.flac", "exists")
     await flush()
     expect(queue.getSnapshot()).toMatchObject({ active: false, uploaded: 0, skipped: 3, bytesTotal: 0 })
+  })
+
+  describe("files that hold a song the cloud or the batch already has", () => {
+    const md5 = new Array(16).fill(0xab)
+    const audioId = `flac-md5:${"ab".repeat(16)}`
+    const flac = (name: string, fields: Parameters<typeof buildFlac>[0] = {}) => new File([buildFlac({ md5, ...fields })], name)
+
+    it("leaves out one whose audio is there under another name", async () => {
+      const { fake, queue } = setup()
+      queue.add([flac("renamed.flac"), flac("new.flac", { md5: new Array(16).fill(1) })], (key) => key === `${audioId}|rockstar`)
+      await settled()
+      expect(fake.plans).toEqual(["new.flac"])
+      expect(queue.getSnapshot()).toMatchObject({ skipped: 1 })
+    })
+
+    it("sends one of two copies, and the other if the first fails and is tried again", async () => {
+      const { fake, queue } = setup()
+      fake.setPlan(async () => {
+        throw new UploadError("Signed out", false)
+      })
+      queue.add([flac("a.flac")])
+      await settled()
+      queue.add([flac("b.flac", { tags: { TITLE: "Tagged otherwise", ALBUM: "Rockstar" } }), flac("c.flac", { tags: { ALBUM: "Rockstar" } })])
+      await settled()
+      expect(fake.plans).toEqual(["a.flac", "b.flac"])
+      expect(queue.getSnapshot()).toMatchObject({ skipped: 1 })
+    })
+
+    it("sends a recording for each album it is on", async () => {
+      const { fake, queue } = setup()
+      queue.add([flac("a.flac"), flac("b.flac", { tags: { ALBUM: "Rockstar (Deluxe)" } })])
+      await settled()
+      expect(fake.plans).toEqual(["a.flac", "b.flac"])
+    })
+
+    it("turns away a file that is cut short, for good", async () => {
+      const { fake, queue } = setup()
+      queue.add([flac("cut.flac", { audio: flacFrames(30) })])
+      await settled()
+      expect(fake.plans).toEqual([])
+      expect(queue.getSnapshot().failed).toEqual([
+        { name: "cut.flac", reason: "Cut short: the file ends before the song does", retryable: false },
+      ])
+    })
+
+    it("sends a file it could not read all the same", async () => {
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+      const fake = controlledTransport()
+      const readCopy = async () => {
+        throw new Error("gone")
+      }
+      new UploadQueue({ transport: fake.transport, emitIntervalMs: 0, readCopy }).add([file("a.flac")])
+      await settled()
+      expect(fake.plans).toEqual(["a.flac"])
+      expect(warn).toHaveBeenCalled()
+    })
   })
 
   it("retries what a second try can fix, signing again each time, then gives up", async () => {
