@@ -6,6 +6,9 @@ import { NextRequest } from "next/server"
 import { downloadTags, type DownloadTrack } from "@/lib/download-file"
 import { withFlacMetadata } from "@/lib/flac-art-embedder"
 import { encodeId } from "@/lib/lucida-ids"
+import { getCloudConfig } from "@/lib/cloud/config"
+import { indexPending } from "@/lib/cloud/library-index"
+import { buildFlac, flacFrames } from "@/testing/flac-fixture"
 import { installFakeR2, type FakeR2 } from "@/testing/fake-r2"
 
 const mockFetchTrackAudio = jest.fn<Promise<Response>, [string, { signal?: AbortSignal }?]>()
@@ -156,6 +159,58 @@ describe("/api/cloud/imports", () => {
     expect(r2.objects.get(FLAC_KEY)?.body.length).toBe(5)
   })
 
+  describe("a song the library holds under another file", () => {
+    const MD5 = new Array(16).fill(0xab)
+    const tags = { TITLE: "AMNESIA", ARTIST: "WOODZ", ALBUM: "AMNESIA" }
+    const LINK_TRACK: DownloadTrack = { ...TRACK, copyright: "2025 EDAM", duration: 180 }
+
+    const serveFlac = (fields: Parameters<typeof buildFlac>[0] = {}) =>
+      mockFetchTrackAudio.mockImplementation(async () => audio(buildFlac({ md5: MD5, tags: {}, ...fields }), "audio/flac"))
+
+    const index = () => indexPending(getCloudConfig()!)
+
+    it("is found by its name before anything is fetched, once the library has read it", async () => {
+      r2.put("library/01 AMNESIA.flac", buildFlac({ tags }))
+      await index()
+      expect(await (await save(LINK_TRACK)).json()).toEqual({ status: "exists", key: "library/01 AMNESIA.flac" })
+      expect(mockFetchTrackAudio).not.toHaveBeenCalled()
+    })
+
+    it("is found when it was stored moments ago and not read yet", async () => {
+      // What happened on 2026-12-14: saved from a search, then again from a pasted link.
+      r2.put(FLAC_KEY, buildFlac({ md5: MD5, tags }))
+      expect(await (await save(LINK_TRACK)).json()).toEqual({ status: "exists", key: FLAC_KEY })
+      expect(mockFetchTrackAudio).not.toHaveBeenCalled()
+      expect(puts()).toEqual([])
+    })
+
+    it("is found by its audio when another save finished while this one was fetched", async () => {
+      mockFetchTrackAudio.mockImplementation(async () => {
+        r2.put(FLAC_KEY, buildFlac({ md5: MD5, tags }))
+        return audio(buildFlac({ md5: MD5, tags: {} }), "audio/flac")
+      })
+      expect(await (await save(LINK_TRACK)).json()).toEqual({ status: "exists", key: FLAC_KEY })
+      expect(puts()).toEqual([])
+    })
+
+    it("is found by its audio when it goes by another name there", async () => {
+      r2.put("library/05 에라 모르겠다.flac", buildFlac({ md5: MD5, tags: { ...tags, TITLE: "FXXK IT" } }))
+      await index()
+      serveFlac()
+      expect((await (await save(LINK_TRACK)).json()).status).toBe("exists")
+      expect(puts()).toEqual([])
+    })
+
+    it("is stored when the copy there is on another album, or cut short", async () => {
+      r2.put("library/single.flac", buildFlac({ md5: MD5, tags: { ...tags, ALBUM: "Another" } }))
+      r2.put(FLAC_KEY, buildFlac({ md5: MD5, tags, audio: flacFrames(30) }))
+      await index()
+      serveFlac({ audio: flacFrames(180) })
+      expect((await (await save(LINK_TRACK)).json()).status).toBe("stored")
+      expect(puts()).toHaveLength(1)
+    })
+  })
+
   it("stores AAC as the source sent it, without fetching a cover it would not carry", async () => {
     mockFetchTrackAudio.mockImplementation(async () => audio(SOURCE_AAC, "audio/mp4"))
     expect(await (await save(TRACK)).json()).toEqual({ status: "stored", key: "library/WOODZ - AMNESIA.m4a" })
@@ -210,6 +265,11 @@ describe("/api/cloud/imports", () => {
       "sends something that is not audio",
       () => mockFetchTrackAudio.mockImplementation(async () => audio(notAudio, "audio/flac")),
       "The source sent something that is not a song",
+    ],
+    [
+      "stops halfway through the song",
+      () => mockFetchTrackAudio.mockImplementation(async () => audio(buildFlac({ audio: flacFrames(19) }), "audio/flac")),
+      "The source sent only part of the song",
     ],
   ])("says so, and writes nothing, when the source %s", async (_label, arrange, message) => {
     arrange()

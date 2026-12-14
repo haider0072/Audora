@@ -225,6 +225,11 @@ export interface ByteRange {
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> }
 }
 
+/** Bytes already in memory, read by range as a file is. */
+export function rangeOf(bytes: Uint8Array<ArrayBuffer>): ByteRange {
+  return { slice: (start, end) => ({ arrayBuffer: async () => bytes.slice(start, end).buffer }) }
+}
+
 export interface FlacMetadataChain {
   /** Offset just past the last block header and body read. */
   end: number
