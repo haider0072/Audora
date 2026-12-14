@@ -5,6 +5,7 @@ import { AlbumArtCache } from "@/lib/album-art-cache"
 import type { Song } from "@/lib/song"
 import { albumKey, albumOf, artistKey, artistOf, trackNumberOf, yearOf } from "@/lib/library-groups"
 import { isCloudOnlySong } from "@/lib/cloud/merge"
+import { hiddenCopiesOf, indexOfSong, onePerSong } from "@/lib/song-copies"
 
 export interface UsePlaylistManagerOptions {
   onPlaylistChange?: (songs: Song[]) => void
@@ -14,7 +15,13 @@ export interface UsePlaylistManagerOptions {
 
 export interface UsePlaylistManagerReturn {
   // State
+  /** The library: each song once, as its best copy. */
   songs: Song[]
+  /**
+   * Every song kept, with the copies `songs` leaves out. What is saved, and
+   * what new files are checked against.
+   */
+  storedSongs: Song[]
   currentSong: Song | null
   shuffleMode: boolean
   viewMode: "grouped" | "list"
@@ -32,6 +39,7 @@ export interface UsePlaylistManagerReturn {
   upNext: Song[]
 
   // Setters
+  /** Changes `storedSongs`, which `songs` follows. */
   setSongs: React.Dispatch<React.SetStateAction<Song[]>>
   setCurrentSong: React.Dispatch<React.SetStateAction<Song | null>>
   setShuffleMode: React.Dispatch<React.SetStateAction<boolean>>
@@ -58,7 +66,10 @@ export interface UsePlaylistManagerReturn {
    */
   notifySongSelected: (song: Song, isAutoAdvance: boolean, fromQueue?: boolean) => void
   toggleShuffle: () => void
+  /** Takes a song off this device, with any copies of it the library left out. */
   removeSong: (songId: string) => Promise<void>
+  /** Takes exactly these files off this device, whatever other copies there are. */
+  removeFiles: (songIds: readonly string[]) => Promise<void>
   /** Clears the library from storage and from the player. True once it is cleared. */
   resetPlaylist: () => Promise<boolean>
   playNext: (song: Song) => void
@@ -70,11 +81,11 @@ export interface UsePlaylistManagerReturn {
 
 /**
  * What a song's list entry can learn after the song was picked: its stream
- * info, read later from the file or the cloud index, and its loudness
- * measures, taken on first play while normalization is on.
+ * info and which audio it is, read later from the file or the cloud index,
+ * and its loudness measures, taken on first play while normalization is on.
  */
 const LATE_FACTS = [
-  "sampleRate", "bitDepth", "bitrate", "loudnessLUFS", "gainCorrection", "truePeakDb", "equalizedLoudness",
+  "sampleRate", "bitDepth", "bitrate", "audioId", "incomplete", "loudnessLUFS", "gainCorrection", "truePeakDb", "equalizedLoudness",
 ] as const
 type LateFacts = Pick<Song, (typeof LATE_FACTS)[number]>
 
@@ -101,7 +112,8 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
   const { onPlaylistChange, onCurrentSongRemoved, onPlaylistReset } = options
 
   // State
-  const [songs, setSongs] = useState<Song[]>([])
+  const [storedSongs, setSongs] = useState<Song[]>([])
+  const songs = useMemo(() => onePerSong(storedSongs), [storedSongs])
   const [currentSong, setCurrentSong] = useState<Song | null>(null)
   const [shuffleMode, setShuffleMode] = useState(false)
   const [viewMode, setViewMode] = useState<"grouped" | "list">("grouped")
@@ -118,10 +130,10 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
   // Stream info and a loudness measure can reach the list later (see
   // LATE_FACTS), so whenever the list changes the copy takes them up,
   // adjusted while rendering rather than in an effect.
-  const [songsSeen, setSongsSeen] = useState(songs)
-  if (songs !== songsSeen) {
-    setSongsSeen(songs)
-    const entry = currentSong && songs.find((song) => song.id === currentSong.id)
+  const [songsSeen, setSongsSeen] = useState(storedSongs)
+  if (storedSongs !== songsSeen) {
+    setSongsSeen(storedSongs)
+    const entry = currentSong && storedSongs.find((song) => song.id === currentSong.id)
     if (currentSong && entry) {
       const refreshed = withLateFactsOf(entry, currentSong)
       if (refreshed !== currentSong) setCurrentSong(refreshed)
@@ -233,7 +245,7 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
     const anchor = contextSong ?? currentSong
     if (!anchor) return currentPlaylist[0] || null
 
-    const currentIndex = currentPlaylist.findIndex((s) => s.id === anchor.id)
+    const currentIndex = indexOfSong(currentPlaylist, anchor)
     if (currentIndex === -1) return currentPlaylist[0] || null
 
     return currentPlaylist[(currentIndex + 1) % currentPlaylist.length]
@@ -242,7 +254,7 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
   const upNext = useMemo(() => {
     if (shuffleMode) return shuffledQueue.slice(currentShuffleIndex)
     const anchor = contextSong ?? currentSong
-    const index = anchor ? sortedSongs.findIndex((s) => s.id === anchor.id) : -1
+    const index = anchor ? indexOfSong(sortedSongs, anchor) : -1
     if (index === -1) return sortedSongs
     return [...sortedSongs.slice(index + 1), ...sortedSongs.slice(0, index)]
   }, [shuffleMode, shuffledQueue, currentShuffleIndex, contextSong, currentSong, sortedSongs])
@@ -279,7 +291,7 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
     // Sequential mode
     if (!currentSong) return currentPlaylist[currentPlaylist.length - 1] || null
 
-    const currentIndex = currentPlaylist.findIndex((s) => s.id === currentSong.id)
+    const currentIndex = indexOfSong(currentPlaylist, currentSong)
     if (currentIndex === -1) return currentPlaylist[currentPlaylist.length - 1] || null
 
     return currentPlaylist[currentIndex === 0 ? currentPlaylist.length - 1 : currentIndex - 1]
@@ -347,6 +359,83 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
 
   const clearQueue = useCallback(() => setManualQueue([]), [])
 
+  /** Delete songs' files from storage and take them off every list. Resolves to how many went. */
+  const deleteFiles = useCallback(
+    async (songIds: readonly string[]): Promise<number> => {
+      const deleted = new Set<string>()
+      for (const songId of songIds) {
+        // Attempt to remove the song file from storage
+        try {
+          await PlaylistStorage.removeSongFile(songId)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unknown error"
+          toast({
+            title: "Could not remove song",
+            description: message,
+            variant: "destructive"
+          })
+          break
+        }
+        deleted.add(songId)
+
+        // Album art removal is best-effort — don't fail the entire removal if it throws
+        try {
+          await PlaylistStorage.removeAlbumArt(songId)
+        } catch (error) {
+          console.error(`Failed to remove album art for ${songId}:`, error)
+        }
+
+        // Revoke the song's blob: URL if it exists
+        const songToRemove = storedSongs.find((s) => s.id === songId)
+        if (songToRemove?.albumArt?.startsWith("blob:")) {
+          URL.revokeObjectURL(songToRemove.albumArt)
+        }
+
+        // Unconditional: the art has just been deleted from storage, so a cached
+        // entry for it is stale whether or not a row is still holding a
+        // reference. `removeCachedAlbumArt` would decline in exactly that case.
+        AlbumArtCache.invalidateCachedAlbumArt(songId)
+      }
+      if (deleted.size === 0) return 0
+
+      const isKept = (song: Song) => !deleted.has(song.id)
+      setSongs((prev) => {
+        const newSongs = prev.filter(isKept)
+
+        // Update shuffled queue if in shuffle mode
+        if (shuffleMode) {
+          setShuffledQueue((prevQ) => prevQ.filter(isKept))
+        }
+
+        // Drop from manual queue too
+        setManualQueue((prevQ) => prevQ.filter(isKept))
+        setContextSong((prevContext) => (prevContext && !isKept(prevContext) ? null : prevContext))
+
+        // Clear current song if it was removed
+        if (currentSong && !isKept(currentSong)) {
+          if (currentSong.url) {
+            URL.revokeObjectURL(currentSong.url)
+          }
+          setCurrentSong(null)
+          onCurrentSongRemoved?.()
+        }
+
+        onPlaylistChange?.(newSongs)
+        return newSongs
+      })
+      return deleted.size
+    },
+    [currentSong, shuffleMode, storedSongs, onPlaylistChange, onCurrentSongRemoved]
+  )
+
+  const removeFiles = useCallback(
+    async (songIds: readonly string[]) => {
+      const count = await deleteFiles(songIds)
+      if (count > 0) toast({ title: count === 1 ? "Song removed" : `${count} songs removed` })
+    },
+    [deleteFiles]
+  )
+
   /**
    * Remove a song from the playlist
    */
@@ -363,65 +452,12 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
         return
       }
 
-      // Attempt to remove the song file from storage
-      try {
-        await PlaylistStorage.removeSongFile(songId)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown error"
-        toast({
-          title: "Could not remove song",
-          description: message,
-          variant: "destructive"
-        })
-        return
-      }
-
-      // Album art removal is best-effort — don't fail the entire removal if it throws
-      try {
-        await PlaylistStorage.removeAlbumArt(songId)
-      } catch (error) {
-        console.error(`Failed to remove album art for ${songId}:`, error)
-      }
-
-      // Revoke the song's blob: URL if it exists
-      const songToRemove = songs.find((s) => s.id === songId)
-      if (songToRemove?.albumArt?.startsWith("blob:")) {
-        URL.revokeObjectURL(songToRemove.albumArt)
-      }
-
-      // Unconditional: the art has just been deleted from storage, so a cached
-      // entry for it is stale whether or not a row is still holding a
-      // reference. `removeCachedAlbumArt` would decline in exactly that case.
-      AlbumArtCache.invalidateCachedAlbumArt(songId)
-
-      setSongs((prev) => {
-        const newSongs = prev.filter((s) => s.id !== songId)
-
-        // Update shuffled queue if in shuffle mode
-        if (shuffleMode) {
-          setShuffledQueue((prevQ) => prevQ.filter((s) => s.id !== songId))
-        }
-
-        // Drop from manual queue too
-        setManualQueue((prevQ) => prevQ.filter((s) => s.id !== songId))
-        setContextSong((prevContext) => (prevContext?.id === songId ? null : prevContext))
-
-        // Clear current song if it was removed
-        if (currentSong?.id === songId) {
-          if (currentSong.url) {
-            URL.revokeObjectURL(currentSong.url)
-          }
-          setCurrentSong(null)
-          onCurrentSongRemoved?.()
-        }
-
-        onPlaylistChange?.(newSongs)
-        return newSongs
-      })
-
-      toast({ title: "Song removed" })
+      // Copies first: should one fail, the song they belong to is still there.
+      const copies = target ? hiddenCopiesOf(target, storedSongs).map((song) => song.id) : []
+      const count = await deleteFiles([...copies, songId])
+      if (count === copies.length + 1) toast({ title: "Song removed" })
     },
-    [currentSong, shuffleMode, songs, onPlaylistChange, onCurrentSongRemoved]
+    [songs, storedSongs, deleteFiles]
   )
 
   /**
@@ -448,7 +484,7 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
     // that call fails.
     AlbumArtCache.clearCache()
 
-    songs.forEach((song) => {
+    storedSongs.forEach((song) => {
       if (song.url) URL.revokeObjectURL(song.url)
       if (song.albumArt && song.albumArt.startsWith("blob:")) {
         URL.revokeObjectURL(song.albumArt)
@@ -467,11 +503,12 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
     onPlaylistReset?.()
     onPlaylistChange?.([])
     return true
-  }, [songs, onPlaylistChange, onPlaylistReset])
+  }, [storedSongs, onPlaylistChange, onPlaylistReset])
 
   return {
     // State
     songs,
+    storedSongs,
     currentSong,
     shuffleMode,
     viewMode,
@@ -500,6 +537,7 @@ export function usePlaylistManager(options: UsePlaylistManagerOptions = {}): Use
     notifySongSelected,
     toggleShuffle,
     removeSong,
+    removeFiles,
     resetPlaylist,
     playNext,
     addToQueue,

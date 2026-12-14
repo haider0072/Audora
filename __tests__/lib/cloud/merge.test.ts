@@ -1,5 +1,5 @@
 import type { Song } from "@/lib/song"
-import { isCloudOnlySong, mergeCloudLibrary } from "@/lib/cloud/merge"
+import { cloudTrackKeys, isCloudOnlySong, mergeCloudLibrary } from "@/lib/cloud/merge"
 import type { CloudSong } from "@/lib/cloud/types"
 
 function localSong(name: string, size: number): Song {
@@ -129,5 +129,48 @@ describe("mergeCloudLibrary", () => {
     const imported = mergeCloudLibrary([...withCloud, localSong("a.flac", 10)], [cloudSong("a.flac", 10)])
     expect(imported).toHaveLength(1)
     expect(imported[0].file).toBeDefined()
+  })
+
+  describe("copies of the same audio", () => {
+    const AUDIO = { audioId: "flac-md5:1", album: "Prankstar" }
+
+    it("takes a local song as the cloud's when only its tags and name differ", () => {
+      const local = { ...localSong("Love is Blind.flac", 10), ...AUDIO }
+      const merged = mergeCloudLibrary([local], [cloudSong("Code Kunst - Love is Blind.flac", 13, AUDIO)])
+      expect(merged).toHaveLength(1)
+      expect(merged[0]).toMatchObject({ id: local.id, cloud: { key: "library/Code Kunst - Love is Blind.flac" } })
+    })
+
+    it("folds the two in once the local song's audio becomes known", () => {
+      const cloud = [cloudSong("b.flac", 13, AUDIO)]
+      const apart = mergeCloudLibrary([localSong("a.flac", 10)], cloud)
+      expect(apart).toHaveLength(2)
+      expect(mergeCloudLibrary(apart.map((song) => (song.file ? { ...song, ...AUDIO } : song)), cloud)).toHaveLength(1)
+    })
+
+    it("keeps a whole cloud copy beside a local one that is cut short", () => {
+      const local = { ...localSong("a.flac", 10), ...AUDIO, incomplete: true as const }
+      const merged = mergeCloudLibrary([local], [cloudSong("a.flac", 50, AUDIO)])
+      expect(merged.map(isCloudOnlySong)).toEqual([false, true])
+      expect(merged[0].cloud).toBeUndefined()
+    })
+
+    it("does not take the cloud's cut-off copy as having the song", () => {
+      const merged = mergeCloudLibrary([{ ...localSong("a.flac", 50), ...AUDIO }], [cloudSong("a.flac", 10, { ...AUDIO, incomplete: true })])
+      expect(merged[0].cloud).toBeUndefined()
+    })
+  })
+
+  it("never lists a cloud song beside the one saved from it, which has its id", () => {
+    const saved = { ...localSong("a.flac", 10), id: "cloud:a.flac" }
+    const merged = mergeCloudLibrary([saved], [cloudSong("a.flac", 12)])
+    expect(merged).toEqual([saved])
+  })
+})
+
+describe("cloudTrackKeys", () => {
+  it("knows a track by its file and by its audio", () => {
+    const keys = cloudTrackKeys([cloudSong("a.flac", 10, { audioId: "flac-md5:1", album: "X" }), cloudSong("b.mp3", 20)])
+    expect([...keys]).toEqual(["10:a.flac", "flac-md5:1|x", "20:b.mp3"])
   })
 })

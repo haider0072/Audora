@@ -94,6 +94,7 @@ function setup({
       currentSong,
       setCurrentSong,
       setSongs,
+      storedSongs: sortedSongs,
       sortedSongs,
       getNextSong: () => songs[1],
       getPreviousSong: () => songs[0],

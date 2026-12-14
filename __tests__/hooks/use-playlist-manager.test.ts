@@ -314,6 +314,48 @@ describe('usePlaylistManager', () => {
     })
   })
 
+  describe('copies of one song', () => {
+    const file = new File([], 'a.flac')
+    const copy = { title: 'One', artist: 'Alpha', album: 'X', audioId: 'flac-md5:1', file }
+    const shown = makeSong({ id: 'shown', ...copy, fileSize: 2 })
+    const hidden = makeSong({ id: 'hidden', ...copy, fileSize: 1 })
+    const next = makeSong({ id: 'next', title: 'Two', artist: 'Alpha', album: 'X', audioId: 'flac-md5:2', file })
+
+    it('shows and plays a song once, and keeps every copy', () => {
+      const { result } = renderHook(() => usePlaylistManager())
+      act(() => result.current.setSongs([hidden, next, shown]))
+      expect(result.current.songs.map(({ id }) => id)).toEqual(['next', 'shown'])
+      expect(result.current.sortedSongs).toHaveLength(2)
+      expect(result.current.storedSongs.map(({ id }) => id)).toEqual(['hidden', 'next', 'shown'])
+    })
+
+    it('carries on from the copy shown when the one playing has left the library', () => {
+      const { result } = renderHook(() => usePlaylistManager())
+      act(() => {
+        result.current.setSongs([{ ...hidden, audioId: undefined }, next])
+        result.current.setCurrentSong({ ...hidden, audioId: undefined })
+      })
+      // The audio becomes known, and another copy stands for it.
+      act(() => result.current.setSongs([hidden, next, shown]))
+      expect(result.current.currentSong?.audioId).toBe('flac-md5:1')
+      expect(result.current.peekNextSong()?.id).toBe('next')
+    })
+
+    it('removes the copies it left out with the song, so none takes its place', async () => {
+      const { result } = renderHook(() => usePlaylistManager())
+      act(() => result.current.setSongs([hidden, next, shown]))
+      await act(() => result.current.removeSong('shown'))
+      expect(result.current.storedSongs.map(({ id }) => id)).toEqual(['next'])
+    })
+
+    it('removes exactly the files it is told to', async () => {
+      const { result } = renderHook(() => usePlaylistManager())
+      act(() => result.current.setSongs([hidden, next, shown]))
+      await act(() => result.current.removeFiles(['hidden']))
+      expect(result.current.storedSongs.map(({ id }) => id)).toEqual(['next', 'shown'])
+    })
+  })
+
   describe('resetPlaylist', () => {
     it('clears all state', async () => {
       const onReset = jest.fn()

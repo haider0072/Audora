@@ -1,4 +1,5 @@
 import type { Song } from "@/lib/song"
+import { copyKey } from "@/lib/song-copies"
 import { trackSyncKey } from "@/lib/sync/song-match"
 
 import type { CloudSong, CloudSongRef } from "./types"
@@ -18,7 +19,12 @@ import type { CloudSong, CloudSongRef } from "./types"
  *
  * Tracks are matched by `trackSyncKey` — normalized file name plus byte size —
  * the same identity two-device playback uses, so an identical file matches no
- * matter which device or folder it came from.
+ * matter which device or folder it came from. Failing that they are matched by
+ * `copyKey`, the audio itself, so a copy that was tagged or named differently
+ * is still the same track.
+ *
+ * The list may still hold several copies of a song, on this device or in the
+ * cloud; `onePerSong` picks the one that is shown.
  */
 
 export function isCloudOnlySong(song: Pick<Song, "file" | "cloud">): boolean {
@@ -53,6 +59,8 @@ export function cloudSongToSong(cloud: CloudSong): Song {
     sampleRate: cloud.sampleRate,
     bitDepth: cloud.bitDepth,
     format: cloud.format,
+    audioId: cloud.audioId,
+    incomplete: cloud.incomplete,
     albumArt: cloud.artUrl,
     albumArtThumb: cloud.thumbUrl,
     cloud: cloudRef(cloud),
@@ -80,6 +88,16 @@ function sameCloudOnlySong(song: Song, cloud: CloudSong): boolean {
   )
 }
 
+/** What a track is known by: its file's name and size, then its audio. */
+function keysOf(track: Pick<Song, "file" | "fileName" | "fileSize" | "album" | "audioId" | "incomplete">): string[] {
+  return [trackSyncKey(track), copyKey(track)].filter((key): key is string => key !== null)
+}
+
+/** Every key the tracks in `cloud` are known by, to tell whether a file is already there. */
+export function cloudTrackKeys(cloud: readonly CloudSong[]): Set<string> {
+  return new Set(cloud.flatMap(keysOf))
+}
+
 /**
  * The song list with `cloud` merged in.
  *
@@ -87,15 +105,19 @@ function sameCloudOnlySong(song: Song, cloud: CloudSong): boolean {
  * list change without making React re-render — or loop.
  */
 export function mergeCloudLibrary(current: Song[], cloud: readonly CloudSong[]): Song[] {
-  // The same bytes uploaded under two keys are one track; the first key wins.
-  const cloudByTrack = new Map<string, CloudSong>()
+  const cloudByKey = new Map<string, CloudSong>()
+  const cloudTracks: CloudSong[] = []
   for (const entry of cloud) {
-    const key = trackSyncKey({ fileName: entry.fileName, fileSize: entry.fileSize })
-    if (key && !cloudByTrack.has(key)) cloudByTrack.set(key, entry)
+    const track = trackSyncKey(entry)
+    // The same bytes uploaded under two keys are one track; the first key wins.
+    if (!track || cloudByKey.has(track)) continue
+    cloudTracks.push(entry)
+    for (const key of keysOf(entry)) if (!cloudByKey.has(key)) cloudByKey.set(key, entry)
   }
 
   const previousCloudOnly = new Map<string, Song>()
-  const localTracks = new Set<string>()
+  const localKeys = new Set<string>()
+  const localIds = new Set<string>()
   const merged: Song[] = []
 
   for (const song of current) {
@@ -104,10 +126,11 @@ export function mergeCloudLibrary(current: Song[], cloud: readonly CloudSong[]):
       continue
     }
 
-    const track = trackSyncKey(song)
-    if (track) localTracks.add(track)
+    const keys = keysOf(song)
+    for (const key of keys) localKeys.add(key)
+    localIds.add(song.id)
 
-    const match = track ? cloudByTrack.get(track) : undefined
+    const match = keys.map((key) => cloudByKey.get(key)).find((entry) => entry !== undefined)
     const wanted = match ? cloudRef(match) : undefined
     // Songs saved on this device before track numbers were kept came back
     // without theirs; the cloud copy of the same file still has it.
@@ -117,8 +140,9 @@ export function mergeCloudLibrary(current: Song[], cloud: readonly CloudSong[]):
     )
   }
 
-  for (const [track, entry] of cloudByTrack) {
-    if (localTracks.has(track)) continue
+  for (const entry of cloudTracks) {
+    // A song saved from the cloud keeps its id, so the id alone says it is here.
+    if (localIds.has(entry.id) || keysOf(entry).some((key) => localKeys.has(key))) continue
     const previous = previousCloudOnly.get(entry.id)
     merged.push(previous && sameCloudOnlySong(previous, entry) ? previous : cloudSongToSong(entry))
   }

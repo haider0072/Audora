@@ -25,15 +25,21 @@ export const ART_PREFIX = "art/"
  * 3. Stream info (`sampleRate`, `bitDepth`) from the file's header, in place
  *    of the old `isHiRes` guess, and the `bitrate` of the audio alone. A
  *    format 2 entry needs only its file's headers read again to get there
- *    (see `canAddStreamInfo`).
+ *    (see `lacksOnlyHeaders`).
+ * 4. Which audio the file holds (`audioId`), and whether it is cut short
+ *    (`incomplete`), so copies of one song are known as such. Also read from
+ *    a few bytes of the file.
  */
-export const ENTRY_FORMAT = 3
+export const ENTRY_FORMAT = 4
 
-/** The format whose entries already hold everything else format 3 records. */
+/** The first format with rendered covers. Everything later formats added is read from a file's headers. */
 const COVERS_FORMAT = 2
 
-/** Tag fields kept per song: everything on `CloudSong` the listing does not already know. */
-export type SongTags = Omit<CloudSong, "id" | "key" | "fileName" | "fileSize" | "streamUrl" | "artUrl" | "thumbUrl">
+/** Tag fields kept per song: everything on `CloudSong` the listing and the entry itself do not already know. */
+export type SongTags = Omit<
+  CloudSong,
+  "id" | "key" | "fileName" | "fileSize" | "streamUrl" | "artUrl" | "thumbUrl" | "audioId" | "incomplete"
+>
 
 const text = z.string()
 
@@ -62,6 +68,9 @@ const entrySchema = z.object({
   etag: z.string(),
   size: z.number().int().nonnegative(),
   tags: tagsSchema,
+  /** Format 4: which audio it is, and that it ends early when it does (see lib/audio-identity). */
+  audioId: text.optional(),
+  incomplete: z.literal(true).optional(),
   /** Format 1: key of the original embedded cover. */
   artKey: artKey.optional(),
   /** Format 2: keys of the rendered covers, when the file embeds one. */
@@ -78,11 +87,11 @@ export function isOutdated(entry: IndexEntry): boolean {
 }
 
 /**
- * Whether an outdated entry lacks only its stream info, so it can be brought
- * up to date from its file's headers rather than read and rendered again.
+ * Whether an outdated entry lacks only what a file's headers say, so it can be
+ * brought up to date from them rather than read and rendered again.
  */
-export function canAddStreamInfo(entry: IndexEntry): boolean {
-  return !entry.rejected && entry.format === COVERS_FORMAT
+export function lacksOnlyHeaders(entry: IndexEntry): boolean {
+  return !entry.rejected && (entry.format ?? 1) >= COVERS_FORMAT
 }
 
 export interface LibraryIndex {

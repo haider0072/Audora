@@ -37,7 +37,7 @@ describe('useStreamInfoBackfill', () => {
     const knownFile = byteSource(hiRes(), 'known.flac')
     const flac = storedSong('flac', byteSource(hiRes(), 'flac.flac'))
     const mp3 = storedSong('mp3', mp3File, { format: 'MP3' })
-    const known = storedSong('known', knownFile, { sampleRate: 96_000, bitDepth: 24 })
+    const known = storedSong('known', knownFile, { sampleRate: 96_000, bitDepth: 24, audioId: 'flac-md5:1' })
     const cloud = storedSong('cloud', undefined)
 
     const { result } = renderHook(() => useLibrary([flac, mp3, known, cloud]))

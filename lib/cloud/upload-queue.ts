@@ -1,3 +1,5 @@
+import { readSongCopy } from "@/lib/read-song-copy"
+import { copyKey, type SongCopy } from "@/lib/song-copies"
 import { trackSyncKey } from "@/lib/sync/song-match"
 
 import { isAudioFileName } from "./audio-files"
@@ -8,6 +10,8 @@ import { MAX_UPLOAD_BYTES, checkUploadName } from "./upload-rules"
 /**
  * Uploads to the cloud library, one batch at a time. Client only.
  *
+ * A file is read first, to leave out one whose audio the library already has
+ * under another name or other tags, and one that is cut short.
  * Each file is signed just before it starts — one request to
  * `/api/cloud/uploads` — then PUT straight to R2, a few at a time. Failures
  * that a second try can fix (the network, R2 being busy) are retried with
@@ -32,6 +36,12 @@ const RATE_WINDOW_MS = 5_000
 
 /** Reported for files the person stopped; `retryFailed` picks them up again. */
 const CANCELLED = "Cancelled"
+
+/** Reported for a file whose audio ends before its header says it does. */
+const CUT_SHORT = "Cut short: the file ends before the song does"
+
+/** Tells whether the cloud holds a track, by its `trackSyncKey` or its `copyKey`. */
+export type IsInCloud = (key: string) => boolean
 
 export class UploadError extends Error {
   constructor(
@@ -99,6 +109,7 @@ interface UploadItem {
   name: string
   size: number
   track: string
+  isInCloud: IsInCloud
   status: ItemStatus
   sent: number
   reason?: string
@@ -109,6 +120,8 @@ interface UploadItem {
 
 export interface UploadQueueOptions {
   transport?: UploadTransport
+  /** What a file holds, read before it is sent. */
+  readCopy?: (file: File) => Promise<SongCopy>
   now?: () => number
   emitIntervalMs?: number
 }
@@ -138,12 +151,15 @@ function isRetryable(error: unknown): boolean {
 
 export class UploadQueue {
   private readonly transport: UploadTransport
+  private readonly readCopy: (file: File) => Promise<SongCopy>
   private readonly now: () => number
   private readonly emitIntervalMs: number
 
   private items: UploadItem[] = []
   private waiting: UploadItem[] = []
   private running = 0
+  /** The file sent for each song of this batch, by `copyKey`, so a second copy of it is not. */
+  private readonly sentCopies = new Map<string, UploadItem>()
 
   /** Bytes put on the wire, never decreasing — the basis of the rate. */
   private transferred = 0
@@ -156,6 +172,7 @@ export class UploadQueue {
 
   constructor(options: UploadQueueOptions = {}) {
     this.transport = options.transport ?? browserTransport
+    this.readCopy = options.readCopy ?? readSongCopy
     this.now = options.now ?? (() => performance.now())
     this.emitIntervalMs = options.emitIntervalMs ?? EMIT_INTERVAL_MS
   }
@@ -171,11 +188,12 @@ export class UploadQueue {
    * Queue `files`. Anything that is not audio is ignored — a picked folder
    * holds covers and playlists too — and a track already in this batch is
    * not queued twice. `isInCloud` lets the caller skip, without a request,
-   * tracks it already knows the library holds.
+   * tracks it already knows the library holds: by name and size at once, and
+   * by their audio once the file has been read.
    *
    * Returns how many of `files` were audio, so a picker that found none can say so.
    */
-  add(files: Iterable<File>, isInCloud: (track: string) => boolean = () => false): number {
+  add(files: Iterable<File>, isInCloud: IsInCloud = () => false): number {
     let audio = 0
     const inBatch = new Map(this.items.map((item) => [item.track, item]))
 
@@ -192,7 +210,7 @@ export class UploadQueue {
         continue
       }
 
-      const item: UploadItem = { file, name, size: file.size, track, status: "queued", sent: 0 }
+      const item: UploadItem = { file, name, size: file.size, track, isInCloud, status: "queued", sent: 0 }
       if (!check.ok) this.reject(item, check.reason)
       else if (file.size === 0) this.reject(item, "The file is empty")
       else if (file.size > MAX_UPLOAD_BYTES) this.reject(item, "Larger than the 5 GB upload limit")
@@ -231,6 +249,7 @@ export class UploadQueue {
   clear(): void {
     if (this.snapshot.active) return
     this.items = []
+    this.sentCopies.clear()
     this.samples = []
     this.changed(true)
   }
@@ -277,7 +296,12 @@ export class UploadQueue {
     this.changed(true)
 
     try {
-      this.finish(item, await this.upload(item, abort.signal))
+      const copy = await this.readItem(item)
+      // A file cancelled while it was read was already marked by `cancel`.
+      if (abort.signal.aborted) return
+      if (copy?.incomplete) this.reject(item, CUT_SHORT)
+      else if (copy && this.isHeld(item, copy)) this.finish(item, "skipped")
+      else this.finish(item, await this.upload(item, abort.signal))
     } catch (error) {
       // A cancelled file was already marked by `cancel`.
       if (!abort.signal.aborted) {
@@ -291,6 +315,27 @@ export class UploadQueue {
       this.changed(true)
       this.pump()
     }
+  }
+
+  /** What the item's file holds, or null when it cannot be read for it; the upload then settles it. */
+  private async readItem(item: UploadItem): Promise<SongCopy | null> {
+    try {
+      return await this.readCopy(item.file!)
+    } catch (error) {
+      console.warn(`Could not tell which song ${item.name} holds; sending it as it is:`, error)
+      return null
+    }
+  }
+
+  /** Whether the cloud holds the item's song, or another file of this batch is taking it there. */
+  private isHeld(item: UploadItem, copy: SongCopy): boolean {
+    const key = copyKey(copy)
+    if (!key) return false
+    if (item.isInCloud(key)) return true
+    const sent = this.sentCopies.get(key)
+    if (sent && sent !== item && sent.status !== "failed") return true
+    this.sentCopies.set(key, item)
+    return false
   }
 
   private async upload(item: UploadItem, signal: AbortSignal): Promise<"uploaded" | "skipped"> {

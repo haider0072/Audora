@@ -1,3 +1,4 @@
+import type { AudioIdentity } from "@/lib/audio-identity"
 import type { CloudSongRef } from "@/lib/cloud/types"
 import type { AudioMetadata } from "@/lib/metadata-extractor"
 
@@ -14,8 +15,8 @@ export interface EqualizedLoudness {
   truePeakDb: number | null
 }
 
-/** A song in the library: its tags and stream info, and where its audio lives. */
-export interface Song extends AudioMetadata {
+/** A song in the library: its tags and stream info, which audio it is, and where that lives. */
+export interface Song extends AudioMetadata, AudioIdentity {
   id: string
   /** The audio itself. Absent for a song that lives only in the cloud library. */
   file?: File

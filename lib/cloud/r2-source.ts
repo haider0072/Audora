@@ -87,14 +87,16 @@ export class R2RangeSource implements ByteSource {
 /**
  * An object in R2 read a few bytes at a time, for headers spread through a
  * file. The first range read is kept and serves any range inside it; any
- * other range is read on its own, exactly as asked. Walking a FLAC file's
- * metadata blocks this way reads the 4-byte header past its cover, where
- * `R2RangeSource`'s contiguous prefix would read the cover too.
+ * other range is read on its own, exactly as asked, and once however often it
+ * is asked for. Walking a FLAC file's metadata blocks this way reads the
+ * 4-byte header past its cover, where `R2RangeSource`'s contiguous prefix
+ * would read the cover too.
  *
  * Server only — it reads through the credentialed client.
  */
 export class R2HeaderSource implements ByteRange {
   private kept: Uint8Array = new Uint8Array(0)
+  private readonly read = new Map<string, Promise<Uint8Array>>()
 
   constructor(
     private readonly client: R2Client,
@@ -110,10 +112,19 @@ export class R2HeaderSource implements ByteRange {
     return {
       arrayBuffer: async () => {
         if (to <= this.kept.length) return this.kept.slice(from, to).buffer
-        const bytes = await this.client.readRange(this.key, from, to - 1, this.signal)
+        const bytes = await this.readOnce(from, to)
         if (from === 0 && this.kept.length === 0) this.kept = bytes
         return bytes.slice().buffer
       },
     }
+  }
+
+  private readOnce(from: number, to: number): Promise<Uint8Array> {
+    const range = `${from}-${to}`
+    const known = this.read.get(range)
+    if (known) return known
+    const bytes = this.client.readRange(this.key, from, to - 1, this.signal)
+    this.read.set(range, bytes)
+    return bytes
   }
 }

@@ -106,7 +106,7 @@ export default function MobileMusicPlayer() {
     },
   })
   const {
-    songs, setSongs, currentSong,
+    songs, storedSongs, setSongs, currentSong,
     shuffleMode, setShuffleMode, viewMode, setViewMode,
     sortedSongs, peekNextSong,
     toggleShuffle, removeSong, resetPlaylist, playNext, addToQueue,
@@ -181,13 +181,13 @@ export default function MobileMusicPlayer() {
     isLoadingSongs, loadingProgress, fileInputRef, folderInputRef,
     handleFileUpload, handleFolderUpload, addSongsToPlaylist,
   } = useFileImporter({
-    songs,
+    songs: storedSongs,
     onSongsAdded: (newSongs) => setSongs((prev) => [...prev, ...newSongs]),
   })
 
   const { isInitialized, isRestoringPlaylist, restorePlaylist, savePlaylist } = usePlaylistPersistence()
-  const cloud = useCloudLibrary({ isReady: isInitialized, songCount: songs.length, setSongs })
-  useStreamInfoBackfill(songs, setSongs)
+  const cloud = useCloudLibrary({ isReady: isInitialized, songs: storedSongs, setSongs })
+  useStreamInfoBackfill(storedSongs, setSongs)
   useCloudUploadSync(cloud.refresh)
   useWarmNextSong(currentSong?.id, isPlaying, peekNextSong)
 
@@ -197,11 +197,11 @@ export default function MobileMusicPlayer() {
 
   // Auto-save playlist data
   const persistenceData = useMemo(() => ({
-    songs, currentSongId: currentSong?.id, equalizerBands,
+    songs: storedSongs, currentSongId: currentSong?.id, equalizerBands,
     eqPresets: customEqPresets, activeEqPresetId,
     volume: volume[0], shuffleMode, viewMode, showEqualizer, crossfadeDuration: CROSSFADE_AUTO_SECONDS,
     normalizationEnabled, preampDb,
-  }), [songs, currentSong?.id, equalizerBands, customEqPresets, activeEqPresetId, volume, shuffleMode, viewMode, showEqualizer, normalizationEnabled, preampDb])
+  }), [storedSongs, currentSong?.id, equalizerBands, customEqPresets, activeEqPresetId, volume, shuffleMode, viewMode, showEqualizer, normalizationEnabled, preampDb])
 
   useAutoSave(persistenceData, isInitialized, isRestoringPlaylist, savePlaylist)
 
@@ -249,7 +249,8 @@ export default function MobileMusicPlayer() {
     isPlaying: () => isPlaying,
     getOutputLatency: () => audioContextRef.current?.outputLatency ?? 0,
     selectTrackByKey: async (key) => {
-      const song = findTrackByKey(songs, key)
+      // Among every copy kept: the other device may be playing one this library leaves out.
+      const song = findTrackByKey(storedSongs, key)
       if (!song) return false
       await selectSong(song)
       return true
@@ -260,7 +261,7 @@ export default function MobileMusicPlayer() {
     pause,
     seek,
     setRate: setPlaybackRate,
-  }), [currentSong, songs, isPlaying, getPosition, audioContextRef, selectSong, startPlayback, pause, seek, setPlaybackRate])
+  }), [currentSong, storedSongs, isPlaying, getPosition, audioContextRef, selectSong, startPlayback, pause, seek, setPlaybackRate])
 
   const sync = useDeviceSync({ adapter: syncAdapter })
   const { isConnected: syncConnected, role: syncRole, broadcast: syncBroadcast } = sync
@@ -332,7 +333,7 @@ export default function MobileMusicPlayer() {
   // Cleanup URLs on unmount
   useEffect(() => {
     return () => {
-      songs.forEach((song) => releaseMediaUrl(song.url))
+      storedSongs.forEach((song) => releaseMediaUrl(song.url))
       AlbumArtCache.clearCache()
     }
   }, [])

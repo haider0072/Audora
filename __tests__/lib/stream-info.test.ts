@@ -29,7 +29,14 @@ describe("readFlacHeader", () => {
       sampleRate,
       channels,
       totalSamples: sampleRate * 180,
+      maxBlockSize: 4096,
+      md5: null,
     })
+  })
+
+  it("reads the MD5 of the audio where the encoder gave one", () => {
+    const md5 = Array.from({ length: 16 }, (_, i) => i)
+    expect(readFlacHeader(buildFlac({ md5 }))?.md5).toBe("000102030405060708090a0b0c0d0e0f")
   })
 
   it("reads from a view into a larger buffer", () => {

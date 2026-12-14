@@ -1,12 +1,12 @@
 import { useState, useRef, useCallback } from "react"
 import { toast } from "@/hooks/use-toast"
-import { MetadataExtractor } from "@/lib/metadata-extractor"
-import { PlaylistStorage } from "@/lib/playlist-storage"
-import { AlbumArtCache } from "@/lib/album-art-cache"
 import { isSupportedAudioFile } from "@/lib/audio-formats"
 import type { Song } from "@/lib/song"
+import { HeldCopies } from "@/lib/song-copies"
+import { storeLocalSong } from "@/lib/store-local-song"
 
 export interface UseFolderSyncOptions {
+  /** Every song kept, which the folder is compared with. */
   songs: Song[]
   onSongsAdded?: (newSongs: Song[]) => void
   onSongsRemoved?: (removedIds: string[]) => void
@@ -111,6 +111,8 @@ export function useFolderSync(options: UseFolderSyncOptions): UseFolderSyncRetur
           .map((s) => s.file?.size)
           .filter((size): size is number => typeof size === "number" && size > 0)
       )
+      // And the same audio with other tags, once a file has been read.
+      const held = new HeldCopies(songs.filter((s) => s.file))
 
       // Find new files (in folder but not in playlist)
       const filesToAdd = validFiles.filter(
@@ -140,17 +142,7 @@ export function useFolderSync(options: UseFolderSyncOptions): UseFolderSyncRetur
             const songId = generateSongId(file)
 
             try {
-              const metadata = await MetadataExtractor.extractMetadata(file)
-              const song: Song = { ...metadata, id: songId, file, url: "" }
-
-              await PlaylistStorage.storeSongFile(songId, file)
-
-              if (metadata.albumArt) {
-                await PlaylistStorage.storeAlbumArt(songId, metadata.albumArt)
-                await AlbumArtCache.preloadAlbumArt(songId, metadata.albumArt)
-              }
-
-              return song
+              return await storeLocalSong(songId, file, held)
             } catch (error) {
               console.error(`Error processing ${file.name}:`, error)
               errors.push(file.name)
