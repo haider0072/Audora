@@ -2,6 +2,8 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { toast } from "@/hooks/use-toast"
 import { useTidalSearch, type UseTidalSearchOptions } from "@/hooks/use-tidal-search"
+import { readFileIdentity } from "@/lib/audio-identity"
+import { addPendingSave, readPendingSaves, SAVE_LIFETIME_MS } from "@/lib/cloud/pending-saves"
 import { downloadTrack } from "@/lib/download-file"
 import { embedFlacMetadata } from "@/lib/flac-art-embedder"
 import { MetadataExtractor } from "@/lib/metadata-extractor"
@@ -19,9 +21,10 @@ jest.mock("@/lib/tidal-service", () => ({
 // all of that, so a download can be followed to the song it hands over.
 jest.mock("@/lib/metadata-extractor", () => ({ MetadataExtractor: { extractMetadata: jest.fn() } }))
 jest.mock("@/lib/playlist-storage", () => ({
-  PlaylistStorage: { hasSongFile: jest.fn(), storeSongFile: jest.fn() },
+  PlaylistStorage: { hasSongFile: jest.fn(), storeSongFile: jest.fn(), getSongFile: jest.fn() },
 }))
 jest.mock("@/lib/flac-art-embedder", () => ({ embedFlacMetadata: jest.fn() }))
+jest.mock("@/lib/audio-identity", () => ({ readFileIdentity: jest.fn().mockResolvedValue({}) }))
 
 const search = jest.mocked(TidalService.search)
 const getAlbum = jest.mocked(TidalService.getAlbum)
@@ -312,6 +315,43 @@ describe("useTidalSearch, downloads", () => {
     linkClick.mockRestore()
   })
 
+  it("fails a song that stops halfway, storing nothing", async () => {
+    const error = jest.spyOn(console, "error").mockImplementation(() => {})
+    jest.mocked(readFileIdentity).mockResolvedValueOnce({ audioId: "flac-md5:1", incomplete: true })
+    const onSongDownloaded = jest.fn()
+    const { result } = renderHook(() => useTidalSearch({ songs: [], onSongDownloaded }))
+    await act(() => result.current.downloadTrack(TRACK))
+    await waitFor(() => expect(result.current.downloads.get(TRACK.id)?.status).toBe("error"))
+
+    expect(result.current.downloads.get(TRACK.id)?.error).toBe("Only part of the song arrived")
+    expect(onSongDownloaded).not.toHaveBeenCalled()
+    expect(linkClick).not.toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it("does not keep a song whose audio is on this device under another name", async () => {
+    jest.mocked(readFileIdentity).mockResolvedValueOnce({ audioId: "flac-md5:1" })
+    const onSongDownloaded = jest.fn()
+    const held = { id: "a", title: "다른 이름", album: "Back in Black", audioId: "flac-md5:1", file: new File([], "a.flac") } as Song
+    const songs = [held]
+    const { result } = renderHook(() => useTidalSearch({ songs, onSongDownloaded }))
+    await act(() => result.current.downloadTrack(TRACK))
+    await waitFor(() => expect(result.current.downloads.get(TRACK.id)?.status).toBe("complete"))
+    expect(onSongDownloaded).not.toHaveBeenCalled()
+    expect(linkClick).not.toHaveBeenCalled()
+  })
+
+  it("downloads again rather than bring back a stored file that is cut short", async () => {
+    jest.mocked(PlaylistStorage.hasSongFile).mockResolvedValue(true)
+    jest.mocked(PlaylistStorage.getSongFile).mockResolvedValue(new File([], "cut.flac"))
+    jest.mocked(readFileIdentity).mockResolvedValueOnce({ incomplete: true })
+    const onSongDownloaded = jest.fn()
+    const { result } = renderHook(() => useTidalSearch({ songs: [], onSongDownloaded }))
+    await act(() => result.current.downloadTrack(TRACK))
+    await waitFor(() => expect(onSongDownloaded).toHaveBeenCalledTimes(1))
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+  })
+
   it("hands a finished download to the host's latest callback, under a name the cloud takes", async () => {
     const first = jest.fn<void, [Song]>()
     const latest = jest.fn<void, [Song]>()
@@ -490,21 +530,107 @@ describe("useTidalSearch, what the library holds", () => {
     expect(holding([{ id: "tidal-bib" }])(TRACK)).toBe(true)
   })
 
+  // As the cloud's index and a restored library give it: the credited artists split up.
+  const SONG = { id: "cloud-1", title: "Back In Black", artist: "AC", artists: ["AC", "DC"], album: "Back In Black" }
+
   it.each([
-    ["saved straight to the cloud", "AC-DC - Back In Black.flac", "Back In Black"],
-    ["that came as AAC", "AC-DC - Back In Black.m4a", "Back In Black"],
-    ["named in another case", "ac-dc - back in black.FLAC", "BACK IN BLACK"],
-  ])("knows a song %s by the name its download is given, on its album", (_label, fileName, album) => {
-    expect(holding([{ id: "cloud-1", fileName, album }])(TRACK)).toBe(true)
+    ["saved straight to the cloud", {}],
+    ["whose file has any other name", { fileName: "06 Back In Black.flac" }],
+    ["tagged in another case, with other punctuation", { title: "Back in black", album: "BACK IN BLACK." }],
+    ["timed a second apart", { duration: 254 }],
+  ])("knows a song %s by its name, on its album", (_label, fields) => {
+    expect(holding([{ ...SONG, ...fields }])({ ...TRACK, duration: 255 })).toBe(true)
   })
 
   it("does not take a song of the same name on another album for it, as with an intro", () => {
     const intro = { ...TRACK, title: "Intro", albumTitle: "Second" }
-    expect(holding([{ id: "cloud-1", fileName: "AC-DC - Intro.flac", album: "First" }])(intro)).toBe(false)
+    expect(holding([{ ...SONG, title: "Intro", album: "First" }])(intro)).toBe(false)
   })
 
   it("does not take another song for it", () => {
-    const songs = [{ id: "cloud-1", fileName: "AC-DC - Hells Bells.flac", album: "Back In Black" }, { id: "tidal-hb" }]
-    expect(holding(songs)(TRACK)).toBe(false)
+    expect(holding([{ ...SONG, title: "Hells Bells" }, { id: "tidal-hb" }])(TRACK)).toBe(false)
+  })
+
+  it("does not count a song that is cut short, so it can be downloaded again", () => {
+    expect(holding([{ ...SONG, incomplete: true }, { id: "tidal-bib", incomplete: true }])(TRACK)).toBe(false)
+  })
+})
+
+describe("useTidalSearch, the same song asked for twice", () => {
+  const QOBUZ = {
+    id: "qobuz", title: "Love is Blind", artist: "Code Kunst, Jung Kook", albumTitle: "Prankstar", duration: 198,
+  } as TidalTrack
+  const AMAZON = { ...QOBUZ, id: "amazon", copyright: "Kakao" } as TidalTrack
+  const SAVED: Partial<Song> = { id: "cloud:1", title: "Love is Blind", artists: ["Code Kunst"], album: "Prankstar", duration: 198 }
+
+  const originalFetch = global.fetch
+  const options = (songs: Partial<Song>[] = [], fields: Partial<UseTidalSearchOptions> = {}): UseTidalSearchOptions => ({
+    songs: songs as Song[],
+    onSongDownloaded: jest.fn(),
+    downloadTarget: "cloud",
+    cloudReady: true,
+    ...fields,
+  })
+
+  beforeEach(() => {
+    jest.mocked(toast).mockClear()
+    // The server never answers, as while it fetches a song.
+    global.fetch = jest.fn(() => new Promise(() => {})) as unknown as typeof fetch
+  })
+  afterEach(() => {
+    global.fetch = originalFetch
+    jest.useRealTimers()
+  })
+
+  it("is saved once when another store's copy of it is on its way", async () => {
+    const { result } = renderHook(() => useTidalSearch(options()))
+    await act(() => result.current.downloadTrack(QOBUZ))
+    await act(() => result.current.downloadTrack(AMAZON))
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledWith({ title: "Already on its way", description: "Love is Blind" })
+  })
+
+  it("is followed over a reload: shown as under way, refused again, and done once the library has it", async () => {
+    jest.useFakeTimers()
+    addPendingSave(QOBUZ)
+    const onSavedToCloud = jest.fn()
+    const { result, rerender } = renderHook(({ songs }) => useTidalSearch(options(songs, { onSavedToCloud })), {
+      initialProps: { songs: [] as Partial<Song>[] },
+    })
+    expect(result.current.downloads.get("qobuz")?.status).toBe("saving")
+    expect(result.current.activeDownloadCount).toBe(1)
+
+    await act(() => result.current.downloadTrack(AMAZON))
+    expect(global.fetch).not.toHaveBeenCalled()
+
+    act(() => void jest.advanceTimersByTime(20_000))
+    expect(onSavedToCloud).toHaveBeenCalledTimes(1)
+    rerender({ songs: [SAVED] })
+    expect(result.current.downloads.get("qobuz")?.status).toBe("complete")
+    expect(toast).toHaveBeenLastCalledWith({ title: "Saved to the cloud: Love is Blind" })
+    expect(readPendingSaves()).toEqual([])
+
+    act(() => void jest.advanceTimersByTime(60_000))
+    expect(onSavedToCloud).toHaveBeenCalledTimes(2) // once more as the wait ends, then no longer
+  })
+
+  it("says so when a save followed over a reload never shows up", () => {
+    jest.useFakeTimers()
+    addPendingSave(QOBUZ)
+    const { result } = renderHook(() => useTidalSearch(options()))
+    act(() => void jest.advanceTimersByTime(SAVE_LIFETIME_MS + 60_000))
+    expect(result.current.downloads.get("qobuz")?.status).toBe("error")
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Not in the cloud: Love is Blind" }))
+    expect(readPendingSaves()).toEqual([])
+  })
+
+  it("keeps note of a save only while it is under way", async () => {
+    let answer: (response: unknown) => void = () => {}
+    global.fetch = jest.fn(() => new Promise((resolve) => (answer = resolve))) as unknown as typeof fetch
+    const { result } = renderHook(() => useTidalSearch(options()))
+    await act(() => result.current.downloadTrack(QOBUZ))
+    expect(readPendingSaves().map((save) => save.track.id)).toEqual(["qobuz"])
+    await act(async () => answer({ ok: true, json: async () => ({ status: "stored", key: "library/x" }) }))
+    await waitFor(() => expect(readPendingSaves()).toEqual([]))
   })
 })

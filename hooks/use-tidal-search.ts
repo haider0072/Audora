@@ -2,16 +2,14 @@
 
 import { useState, useCallback, useMemo, useRef, useEffect } from "react"
 import { useOnlineStatus } from "@/hooks/use-online-status"
+import { useResumedCloudSaves, type ResumedSaveOutcome } from "@/hooks/use-resumed-cloud-saves"
 import { toast } from "@/hooks/use-toast"
+import { readFileIdentity } from "@/lib/audio-identity"
+import { addPendingSave, isPageLeaving, removePendingSave, type PendingTrack } from "@/lib/cloud/pending-saves"
 import { saveTrackToCloud } from "@/lib/cloud/save-to-cloud"
-import {
-  downloadContentType,
-  downloadExtension,
-  downloadFileName,
-  downloadFileNames,
-  downloadTags,
-} from "@/lib/download-file"
-import { fileNameOf, normalizeName } from "@/lib/sync/song-match"
+import { bodyLength, IncompleteDownloadError, readBody, saveToDownloads } from "@/lib/download-body"
+import { downloadContentType, downloadExtension, downloadFileName, downloadTags, songNameOf } from "@/lib/download-file"
+import { HeldCopies, isSameByName, SongNames } from "@/lib/song-copies"
 import { TidalService, type SearchSource } from "@/lib/tidal-service"
 import { MetadataExtractor } from "@/lib/metadata-extractor"
 import { PlaylistStorage } from "@/lib/playlist-storage"
@@ -128,11 +126,20 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
     setCurrentView("search")
   }, [dropPendingPage])
 
+  // The library as it is when a download ends, which can be minutes after it was asked for.
+  const songsRef = useRef(songs)
+  useEffect(() => {
+    songsRef.current = songs
+  }, [songs])
+
   // Download state
   const [downloads, setDownloads] = useState<Map<string, DownloadState>>(new Map())
   const abortControllers = useRef<Map<string, AbortController>>(new Map())
   const downloadQueue = useRef<DownloadJob[]>([])
   const activeDownloads = useRef(0)
+  // Every track waiting or under way, by its id. The same song has another id
+  // in each store and from a pasted link, so it is also told by its name.
+  const tracksUnderWay = useRef<Map<string, PendingTrack>>(new Map())
 
   // Paste-a-link resolve state (separate from `downloads` because resolution
   // happens before we have a track ID to key the download map by).
@@ -370,29 +377,35 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
   }, [previousView, dropPendingPage])
 
   // What the library holds: downloads to this device by the id they get, and
-  // every song by its file name and album. That is how a track saved straight
-  // to the cloud, under the cloud's own id, is known as this one; the album
-  // keeps a song of the same name on another, such as an intro, apart.
-  const libraryIds = useMemo(() => new Set(songs.map((song) => song.id)), [songs])
-  const albumsByName = useMemo(() => {
-    const albums = new Map<string, Set<string>>()
-    for (const song of songs) {
-      const name = fileNameOf(song)
-      if (!name) continue
-      const key = normalizeName(name)
-      albums.set(key, (albums.get(key) ?? new Set<string>()).add(normalizeName(song.album ?? "")))
-    }
-    return albums
-  }, [songs])
+  // every song by its title, artist, album and length. That is how a track
+  // saved straight to the cloud, under the cloud's own id, or tagged by
+  // another source is known as this one; the album and the length keep a song
+  // of the same name elsewhere, such as an intro, apart. A song cut short
+  // does not count, so it can be downloaded again.
+  const libraryIds = useMemo(() => new Set(songs.filter((song) => !song.incomplete).map((song) => song.id)), [songs])
+  const libraryNames = useMemo(() => new SongNames(songs.filter((song) => !song.incomplete)), [songs])
 
   // Check if track is already in library
   const isInLibrary = useCallback(
+    (track: PendingTrack) => libraryIds.has(`tidal-${track.id}`) || libraryNames.has(songNameOf(track)),
+    [libraryIds, libraryNames]
+  )
+
+  const isUnderWay = useCallback((track: TidalTrack) => {
+    if (tracksUnderWay.current.has(track.id)) return true
+    const name = songNameOf(track)
+    return Array.from(tracksUnderWay.current.values()).some((other) => isSameByName(songNameOf(other), name))
+  }, [])
+
+  // Refuses a track that is in the library or on its way there, saying so; true when it did.
+  const refuseKnown = useCallback(
     (track: TidalTrack) => {
-      if (libraryIds.has(`tidal-${track.id}`)) return true
-      const album = normalizeName(track.albumTitle ?? "")
-      return downloadFileNames(track).some((name) => albumsByName.get(normalizeName(name))?.has(album))
+      if (isInLibrary(track)) toast({ title: "Already in library" })
+      else if (isUnderWay(track)) toast({ title: "Already on its way", description: track.title })
+      else return false
+      return true
     },
-    [libraryIds, albumsByName]
+    [isInLibrary, isUnderWay]
   )
 
   // A save to the cloud alone needs the cloud library signed in. Refuses one
@@ -434,6 +447,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
       const run = job.target === "cloud" ? processCloudSave(job.track) : processDownload(job.track)
       run.finally(() => {
         activeDownloads.current--
+        tracksUnderWay.current.delete(job.track.id)
         processQueue()
       })
     }
@@ -460,7 +474,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
           throw new Error(`Download failed: ${res.status}`)
         }
 
-        const contentLength = Number(res.headers.get("content-length") || 0)
+        const contentLength = bodyLength(res)
 
         // Pre-flight quota check: refuse before streaming body
         if (contentLength > 0) {
@@ -480,34 +494,9 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
           }
         }
 
-        const reader = res.body?.getReader()
-        if (!reader) throw new Error("No response body")
-
-        const chunks: BlobPart[] = []
-        let receivedLength = 0
-        let reportedProgress = -1
-
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          chunks.push(value)
-          receivedLength += value.length
-
-          const progress = contentLength > 0
-            ? Math.round((receivedLength / contentLength) * 100)
-            : 0
-          // One update per network chunk would re-render the player hundreds
-          // of times a second; one per percent is all a progress ring shows.
-          if (progress === reportedProgress) continue
-          reportedProgress = progress
-
-          updateDownload(track.id, {
-            status: "downloading",
-            progress,
-            bytesDownloaded: receivedLength,
-            totalBytes: contentLength,
-          })
-        }
+        const chunks = await readBody(res, ({ percent, received, total }) =>
+          updateDownload(track.id, { status: "downloading", progress: percent, bytesDownloaded: received, totalBytes: total }),
+        )
 
         if (controller.signal.aborted) return
 
@@ -525,6 +514,16 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
           type: contentType,
           lastModified: Date.now(),
         })
+
+        // The source can stop halfway, and the same song can come from another one.
+        const identity = await readFileIdentity(file)
+        if (identity.incomplete) throw new IncompleteDownloadError()
+        const onDevice = new HeldCopies(songsRef.current.filter((song) => song.file))
+        if (onDevice.has({ ...identity, album: track.albumTitle })) {
+          updateDownload(track.id, { status: "complete" })
+          toast({ title: `Already in library: ${track.title}` })
+          return
+        }
 
         // Extract metadata from actual file
         let metadata
@@ -550,6 +549,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         // Build Song with Tidal metadata overrides
         const song: Song = {
           ...metadata,
+          ...identity,
           id: songId,
           title: track.title,
           artist: track.artist,
@@ -594,14 +594,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         }
 
         // Save file with embedded art to filesystem
-        const downloadUrl = URL.createObjectURL(finalBlob)
-        const a = document.createElement("a")
-        a.href = downloadUrl
-        a.download = fileName
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000)
+        saveToDownloads(finalBlob, fileName)
 
         // Store audio file in IndexedDB (for library) — use art-embedded version
         const fileWithArt = finalBlob !== blob
@@ -649,6 +642,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         })
         toast({
           title: `Download failed: ${track.title}`,
+          description: err instanceof IncompleteDownloadError ? `${err.message}. Try it again.` : undefined,
           variant: "destructive",
         })
       } finally {
@@ -663,6 +657,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
   const processCloudSave = useCallback(
     async (track: TidalTrack) => {
       updateDownload(track.id, { status: "saving" })
+      addPendingSave(track)
 
       const controller = new AbortController()
       abortControllers.current.set(track.id, controller)
@@ -688,10 +683,45 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         toast({ title: `Couldn't save to the cloud: ${track.title}`, variant: "destructive" })
       } finally {
         abortControllers.current.delete(track.id)
+        if (!isPageLeaving()) removePendingSave(track.id)
       }
     },
     [updateDownload]
   )
+
+  const resumeSaves = useCallback((tracks: PendingTrack[]) => {
+    for (const track of tracks) tracksUnderWay.current.set(track.id, track)
+    setDownloads((prev) => {
+      const next = new Map(prev)
+      for (const { id, title, artist } of tracks) {
+        next.set(id, { trackId: id, trackTitle: title, artist, status: "saving", progress: 0, bytesDownloaded: 0, totalBytes: 0 })
+      }
+      return next
+    })
+  }, [])
+
+  const settleSave = useCallback(
+    ({ id, title }: PendingTrack, outcome: ResumedSaveOutcome) => {
+      tracksUnderWay.current.delete(id)
+      if (outcome === "saved") {
+        updateDownload(id, { status: "complete" })
+        toast({ title: `Saved to the cloud: ${title}` })
+      } else if (outcome === "missing") {
+        updateDownload(id, { status: "error", error: "It never reached the cloud" })
+        toast({
+          title: `Not in the cloud: ${title}`,
+          description: "The page reloaded while it was being saved. Save it again.",
+          variant: "destructive",
+        })
+      } else {
+        updateDownload(id, { status: "cancelled" })
+      }
+    },
+    [updateDownload]
+  )
+
+  const listCloudAgain = useCallback(() => onSavedToCloudRef.current?.(), [])
+  useResumedCloudSaves({ cloudReady, isSaved: isInLibrary, refresh: listCloudAgain, onResume: resumeSaves, onSettle: settleSave })
 
   /**
    * Bring a track that is already on disk back into the playlist.
@@ -705,6 +735,8 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
     async (songId: string, track: TidalTrack): Promise<boolean> => {
       const file = await PlaylistStorage.getSongFile(songId)
       if (!file) return false
+      const identity = await readFileIdentity(file)
+      if (identity.incomplete) return false
 
       let metadata
       try {
@@ -727,6 +759,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
 
       onSongDownloadedRef.current({
         ...metadata,
+        ...identity,
         id: songId,
         title: track.title,
         artist: track.artist,
@@ -746,11 +779,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
   // Download a single track
   const downloadTrack = useCallback(
     async (track: TidalTrack) => {
-      if (isInLibrary(track)) {
-        toast({ title: "Already in library" })
-        return
-      }
-      if (refuseWithoutCloud()) return
+      if (refuseKnown(track) || refuseWithoutCloud()) return
       const target = downloadTarget
 
       // React state can disagree with what is actually stored. Recover the
@@ -765,10 +794,9 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         }
       }
 
-      const existing = downloads.get(track.id)
-      if (existing && isDownloadActive(existing)) {
-        return
-      }
+      // Asked for again while the storage was looked through.
+      if (isUnderWay(track)) return
+      tracksUnderWay.current.set(track.id, track)
 
       setDownloads((prev) => {
         const next = new Map(prev)
@@ -787,7 +815,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
       downloadQueue.current.push({ track, target })
       processQueue()
     },
-    [isInLibrary, refuseWithoutCloud, downloadTarget, downloads, processQueue, restoreStoredTrack]
+    [refuseKnown, isUnderWay, refuseWithoutCloud, downloadTarget, processQueue, restoreStoredTrack]
   )
 
   // Download from a pasted streaming URL (Amazon / Qobuz / Tidal / Deezer /
@@ -809,12 +837,9 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
       try {
         const track = await TidalService.resolveUrl(url)
 
-        if (isInLibrary(track)) {
-          toast({ title: "Already in library" })
-          return false
-        }
+        if (refuseKnown(track)) return false
 
-        downloadTrack(track)
+        void downloadTrack(track)
         toast({ title: `Added: ${track.title}` })
         return true
       } catch (err) {
@@ -827,7 +852,7 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         setIsResolvingUrl(false)
       }
     },
-    [isInLibrary, refuseWithoutCloud, downloadTrack]
+    [refuseKnown, refuseWithoutCloud, downloadTrack]
   )
 
   // Download entire album
@@ -842,10 +867,10 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
 
       let queued = 0
       for (const track of tracks) {
-        if (!isInLibrary(track)) {
+        if (!isInLibrary(track) && !isUnderWay(track)) {
           const existing = downloads.get(track.id)
           if (!existing || ["error", "cancelled"].includes(existing.status)) {
-            downloadTrack(track)
+            void downloadTrack(track)
             queued++
           }
         }
@@ -857,16 +882,20 @@ export function useTidalSearch(options: UseTidalSearchOptions) {
         toast({ title: `Queued ${queued} track(s) for download` })
       }
     },
-    [isInLibrary, refuseWithoutCloud, downloads, downloadTrack]
+    [isInLibrary, isUnderWay, refuseWithoutCloud, downloads, downloadTrack]
   )
 
   // Cancel a download: stop one under way, or take one still waiting out of the queue.
   const cancelDownload = useCallback((trackId: string) => {
     const controller = abortControllers.current.get(trackId)
     if (controller) {
+      // Its run ends with this, and tidies up after itself.
       controller.abort()
+    } else {
+      downloadQueue.current = downloadQueue.current.filter((job) => job.track.id !== trackId)
+      tracksUnderWay.current.delete(trackId)
+      removePendingSave(trackId)
     }
-    downloadQueue.current = downloadQueue.current.filter((job) => job.track.id !== trackId)
     updateDownload(trackId, { status: "cancelled" })
   }, [updateDownload])
 

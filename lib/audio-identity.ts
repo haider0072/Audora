@@ -44,6 +44,16 @@ export async function readAudioIdentity(source: ByteRange, size: number): Promis
   return { ...(audioId && { audioId }), ...(incomplete && { incomplete }) }
 }
 
+/** The same for a file on this device. One that cannot be read for it is taken as unknown, as it may still play. */
+export async function readFileIdentity(file: File): Promise<AudioIdentity> {
+  try {
+    return await readAudioIdentity(file, file.size)
+  } catch (error) {
+    console.warn(`Could not tell which song ${file.name} holds:`, error)
+    return {}
+  }
+}
+
 /**
  * An identity for a FLAC file whose encoder left out the MD5: a hash of the
  * audio frames' start, with their total length. Tagging a file leaves its

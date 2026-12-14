@@ -1,5 +1,5 @@
 import { storedArtRef } from "@/lib/album-art-ref"
-import { readAudioIdentity, type AudioIdentity } from "@/lib/audio-identity"
+import { readFileIdentity } from "@/lib/audio-identity"
 import { MetadataExtractor } from "@/lib/metadata-extractor"
 import { PlaylistStorage } from "@/lib/playlist-storage"
 import type { Song } from "@/lib/song"
@@ -18,7 +18,7 @@ export async function storeLocalSong(songId: string, file: File, held?: HeldCopi
   // Pure binary reading, no Audio element, so it works in background tabs.
   // Loudness is measured at first play instead: OfflineAudioContext is
   // throttled in background tabs and would hold an import up.
-  const [identity, metadata] = await Promise.all([readIdentity(file), MetadataExtractor.extractMetadata(file)])
+  const [identity, metadata] = await Promise.all([readFileIdentity(file), MetadataExtractor.extractMetadata(file)])
   const cover = metadata.albumArt
   try {
     const copy = { ...identity, album: metadata.album }
@@ -35,14 +35,4 @@ export async function storeLocalSong(songId: string, file: File, held?: HeldCopi
     if (cover) URL.revokeObjectURL(cover)
   }
   return { ...metadata, ...identity, id: songId, file, url: "", albumArt: cover && storedArtRef(songId) }
-}
-
-/** A file that cannot be read for its identity is kept as any other, and looked at again on the next visit. */
-async function readIdentity(file: File): Promise<AudioIdentity> {
-  try {
-    return await readAudioIdentity(file, file.size)
-  } catch (error) {
-    console.warn(`Could not tell which song ${file.name} holds:`, error)
-    return {}
-  }
 }

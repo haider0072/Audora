@@ -58,6 +58,23 @@ export function isSameByName(a: SongName, b: SongName): boolean {
   return !a.duration || !b.duration || Math.abs(a.duration - b.duration) <= LENGTH_TOLERANCE_SECONDS
 }
 
+/** Songs to look one up in by name, as `isSameByName` compares them. */
+export class SongNames {
+  private readonly songs = new Map<string, SongName[]>()
+
+  constructor(songs: Iterable<SongName>) {
+    for (const song of songs) {
+      const key = nameKey(song)
+      if (key) this.songs.set(key, [...(this.songs.get(key) ?? []), song])
+    }
+  }
+
+  has(song: SongName): boolean {
+    const key = nameKey(song)
+    return key !== null && !!this.songs.get(key)?.some((other) => isSameByName(other, song))
+  }
+}
+
 /** What tells copies apart: their audio, the album it is on, and whether it is all there. */
 type CopyFields = AudioIdentity & Pick<SongName, "album">
 
@@ -98,29 +115,14 @@ export function onePerSong<T extends SongCopy>(songs: T[]): T[] {
   }
 
   // Worked out only when something is cut short, which is rare.
-  const names = songs.some((song) => song.incomplete) ? groupByName(songs) : null
-  const isReplaced = (song: T) => {
-    const name = song.incomplete && nameKey(song)
-    return !!name && !!names?.get(name)?.some((other) => replaces(other, song))
-  }
+  const whole = songs.some((song) => song.incomplete) ? new SongNames(songs.filter((song) => !song.incomplete)) : null
+  const isReplaced = (song: T) => !!song.incomplete && !!whole?.has(song)
 
   const shown = songs.filter((song) => {
     const key = songKey(song)
     return (!key || best.get(key) === song) && !isReplaced(song)
   })
   return shown.length === songs.length ? songs : shown
-}
-
-function groupByName<T extends SongCopy>(songs: readonly T[]): Map<string, T[]> {
-  const names = new Map<string, T[]>()
-  for (const song of songs) {
-    const name = nameKey(song)
-    if (!name) continue
-    const group = names.get(name)
-    if (group) group.push(song)
-    else names.set(name, [song])
-  }
-  return names
 }
 
 /** Whether `whole` stands in for `cut`, which is cut short, by its name alone. */

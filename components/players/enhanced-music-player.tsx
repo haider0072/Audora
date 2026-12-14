@@ -69,6 +69,7 @@ import { useDownloadTarget } from "@/hooks/use-download-target"
 import { useDeviceSync } from "@/hooks/use-device-sync"
 import type { SyncPlaybackAdapter } from "@/hooks/use-sync-playback"
 import { findTrackByKey, trackLabel, trackSyncKey } from "@/lib/sync/song-match"
+import { withSong } from "@/lib/song"
 import { releaseMediaUrl } from "@/lib/media-source"
 
 /** Auto-advance crossfade (song ends on its own). 0 = gapless, no overlap. */
@@ -167,7 +168,7 @@ export default function EnhancedMusicPlayer() {
   const tidalSearch = useTidalSearch({
     songs,
     onSongDownloaded: (newSong) => {
-      setSongs((prev) => [...prev, newSong])
+      setSongs((prev) => withSong(prev, newSong))
       // Downloads go up to the cloud library too, so the other devices get them.
       if (newSong.file) cloud.upload([newSong.file])
     },

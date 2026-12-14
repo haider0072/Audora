@@ -30,3 +30,8 @@ export interface Song extends AudioMetadata, AudioIdentity {
   /** Loudness through the equalizer, for normalization with a curve on. */
   equalizedLoudness?: EqualizedLoudness
 }
+
+/** `songs` with `song` added, in place of any it already has under that id. */
+export function withSong(songs: readonly Song[], song: Song): Song[] {
+  return [...songs.filter((other) => other.id !== song.id), song]
+}
