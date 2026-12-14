@@ -1,9 +1,10 @@
 "use client"
 
 import { memo, useId, useMemo, useRef, type RefObject } from "react"
-import { ChevronRight, Play } from "lucide-react"
+import { ArrowDownToLine, ChevronRight, Play } from "lucide-react"
 
 import { AlbumArtDisplay } from "@/components/album-art-display"
+import { isCloudOnlySong } from "@/lib/cloud/merge"
 import {
   albumPage,
   artistPage,
@@ -85,14 +86,26 @@ function PlayButton({ onPlay }: { onPlay: () => void }) {
   )
 }
 
-function AlbumHead({
-  page,
-  section,
-  titleId,
-  headingRef,
-  onPlay,
-  onOpen,
-}: HeadProps & { page: Extract<Page, { kind: "album" }>; section: AlbumSection; onOpen: (page: Page) => void }) {
+/** Keeps the album's songs that live only in the cloud library on this device too, while it has any. */
+function SaveAlbumButton({ songs, onSave }: { songs: readonly Song[]; onSave: LibraryActions["saveToDevice"] }) {
+  const missing = songs.filter(isCloudOnlySong)
+  if (missing.length === 0) return null
+  return (
+    <button type="button" className="text-button" onClick={() => onSave(missing)}>
+      <ArrowDownToLine aria-hidden="true" />
+      {missing.length === songs.length ? "Save to this device" : `Save ${formatCount(missing.length, "song")} to this device`}
+    </button>
+  )
+}
+
+interface AlbumHeadProps extends HeadProps {
+  page: Extract<Page, { kind: "album" }>
+  section: AlbumSection
+  onOpen: (page: Page) => void
+  onSave: LibraryActions["saveToDevice"]
+}
+
+function AlbumHead({ page, section, titleId, headingRef, onPlay, onOpen, onSave }: AlbumHeadProps) {
   const first = section.songs[0]
   return (
     <header className="library-page-head" data-kind="album">
@@ -116,7 +129,10 @@ function AlbumHead({
         <p className="library-page-meta">
           {formatDetails(section.year, formatCount(section.songs.length, "song"), formatTotalDuration(section.duration))}
         </p>
-        <PlayButton onPlay={onPlay} />
+        <div className="library-page-actions">
+          <PlayButton onPlay={onPlay} />
+          <SaveAlbumButton songs={section.songs} onSave={onSave} />
+        </div>
       </div>
     </header>
   )
@@ -210,6 +226,7 @@ export const LibraryPageView = memo(function LibraryPageView({
             headingRef={headingRef}
             onPlay={() => select(first)}
             onOpen={onOpen}
+            onSave={actions.saveToDevice}
           />
           <Tracks section={sections[0]} {...rows} />
         </>

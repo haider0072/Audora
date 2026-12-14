@@ -16,7 +16,7 @@ import {
   focusSheetOnOpen,
 } from "@/components/ui/sheet"
 import { AddMusicMenu } from "@/components/desktop/add-music-menu"
-import { CloudButton, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
+import { CloudButton, DeviceSavesStatus, DownloadsButton, SearchButton } from "@/components/desktop/library-tools"
 import { NowStage } from "@/components/desktop/now-stage"
 import { SearchField } from "@/components/desktop/search-field"
 import { SearchPane } from "@/components/desktop/search-pane"
@@ -63,6 +63,7 @@ import { withViewTransition } from "@/lib/view-transition"
 import { SyncPanel } from "@/components/sync-panel"
 import { CloudLibraryPanel } from "@/components/cloud-library-panel"
 import { useCloudLibrary } from "@/hooks/use-cloud-library"
+import { useDeviceSaves } from "@/hooks/use-device-saves"
 import { useStreamInfoBackfill } from "@/hooks/use-stream-info-backfill"
 import { useCloudUploadSync } from "@/hooks/use-cloud-upload-sync"
 import { useDownloadTarget } from "@/hooks/use-download-target"
@@ -155,7 +156,12 @@ export default function EnhancedMusicPlayer() {
     sortedSongs, peekNextSong,
     toggleShuffle, removeSong, removeFiles, resetPlaylist, playNext, addToQueue,
   } = playlist
-  const libraryActions = useMemo(() => ({ playNext, addToQueue, removeSong }), [playNext, addToQueue, removeSong])
+  const deviceSaves = useDeviceSaves(setSongs)
+  const { save: saveToDevice } = deviceSaves
+  const libraryActions = useMemo(
+    () => ({ playNext, addToQueue, removeSong, saveToDevice }),
+    [playNext, addToQueue, removeSong, saveToDevice],
+  )
 
   // The cloud library, which waits for the saved library to be restored, comes
   // before the online search, whose downloads go up to it.
@@ -566,6 +572,7 @@ export default function EnhancedMusicPlayer() {
         <ViewModeToggle value={viewMode} onChange={setViewMode} />
         <SearchButton ref={searchButtonRef} onOpen={panes.startSearch} />
         <DownloadsButton count={downloads} onOpen={panes.showOnline} />
+        <DeviceSavesStatus remaining={deviceSaves.remaining} progress={deviceSaves.progress} />
         <CloudButton status={cloud.status} onOpen={openCloud} />
         <AddMusicMenu
           busy={libraryBusy}

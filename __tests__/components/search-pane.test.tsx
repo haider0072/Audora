@@ -23,7 +23,7 @@ function renderPane() {
       viewMode="list"
       onViewModeChange={jest.fn()}
       onSelect={jest.fn()}
-      actions={{ playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn() }}
+      actions={{ playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn(), saveToDevice: jest.fn() }}
       onShowPage={jest.fn()}
       online={fakeOnlineSearch({ isOnline: false })}
       onSearchPending={jest.fn()}

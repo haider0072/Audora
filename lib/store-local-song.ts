@@ -14,6 +14,8 @@ import type { HeldCopies } from "@/lib/song-copies"
  * storing nothing, and otherwise holds this one from then on. Throws what
  * reading or storing throws, `StorageFullError` among them.
  */
+export async function storeLocalSong(songId: string, file: File): Promise<Song>
+export async function storeLocalSong(songId: string, file: File, held: HeldCopies): Promise<Song | null>
 export async function storeLocalSong(songId: string, file: File, held?: HeldCopies): Promise<Song | null> {
   // Pure binary reading, no Audio element, so it works in background tabs.
   // Loudness is measured at first play instead: OfflineAudioContext is

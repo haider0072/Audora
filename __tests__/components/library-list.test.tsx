@@ -28,7 +28,7 @@ const LIBRARY: Song[] = [
 ]
 
 function actions(): LibraryActions {
-  return { playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn() }
+  return { playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn(), saveToDevice: jest.fn() }
 }
 
 type Props = Partial<React.ComponentProps<typeof LibraryList>>
@@ -203,16 +203,34 @@ describe("LibraryList, a song's menu", () => {
     expect(props.onOpen).toHaveBeenLastCalledWith({ kind: "artist", artist: "Cocteau Twins" })
   })
 
-  it("does not offer to remove a song that lives only in the cloud", () => {
-    const cloudOnly = song("cloud-1", {
-      title: "Teardrop",
-      artist: "Massive Attack",
-      album: "Mezzanine",
-      cloud: { key: "library/teardrop.flac", streamUrl: "https://example.test/teardrop" },
-    })
-    renderList({ songs: [cloudOnly] })
+  const CLOUD_ONLY = song("cloud-1", {
+    title: "Teardrop",
+    artist: "Massive Attack",
+    album: "Mezzanine",
+    cloud: { key: "library/teardrop.flac", streamUrl: "https://example.test/teardrop" },
+  })
+
+  it("saves a song that lives only in the cloud to this device, and does not offer to remove it", () => {
+    const { props } = renderList({ songs: [CLOUD_ONLY] })
     const menu = openMenu("Teardrop")
-    expect(within(menu).queryByRole("menuitem", { name: "Remove" })).not.toBeInTheDocument()
+    expect(within(menu).queryByRole("menuitem", { name: /Remove/ })).not.toBeInTheDocument()
     expect(within(menu).getByRole("menuitem", { name: "Go to artist" })).toBeInTheDocument()
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Save to this device" }))
+    expect(props.actions.saveToDevice).toHaveBeenCalledWith([CLOUD_ONLY])
+  })
+
+  it("says a song that is in the cloud too is removed from this device only", () => {
+    const { props } = renderList({ songs: [{ ...CLOUD_ONLY, file: new File([], "teardrop.flac") }] })
+    const menu = openMenu("Teardrop")
+    expect(within(menu).queryByRole("menuitem", { name: "Save to this device" })).not.toBeInTheDocument()
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove from this device" }))
+    expect(props.actions.removeSong).toHaveBeenCalledWith("cloud-1")
+  })
+
+  it("does not offer to save a song that is not in the cloud", () => {
+    renderList()
+    expect(within(openMenu("Myth")).queryByRole("menuitem", { name: "Save to this device" })).not.toBeInTheDocument()
   })
 })

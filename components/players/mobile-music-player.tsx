@@ -34,6 +34,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { SyncPanel } from "@/components/sync-panel"
 import { CloudLibraryPanel } from "@/components/cloud-library-panel"
 import { useCloudLibrary } from "@/hooks/use-cloud-library"
+import { useDeviceSaves } from "@/hooks/use-device-saves"
 import { useStreamInfoBackfill } from "@/hooks/use-stream-info-backfill"
 import { useCloudUploadSync } from "@/hooks/use-cloud-upload-sync"
 import { useDownloadTarget } from "@/hooks/use-download-target"
@@ -112,7 +113,11 @@ export default function MobileMusicPlayer() {
     sortedSongs, peekNextSong,
     toggleShuffle, removeSong, resetPlaylist, playNext, addToQueue,
   } = playlist
-  const libraryActions = useMemo(() => ({ playNext, addToQueue, removeSong }), [playNext, addToQueue, removeSong])
+  const { save: saveToDevice } = useDeviceSaves(setSongs)
+  const libraryActions = useMemo(
+    () => ({ playNext, addToQueue, removeSong, saveToDevice }),
+    [playNext, addToQueue, removeSong, saveToDevice],
+  )
   const libraryNavigation = useLibraryNavigation(sortedSongs, searchQuery)
 
   const {

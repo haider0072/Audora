@@ -48,7 +48,7 @@ function Harness({ songs = LIBRARY, query = "", currentSongId, onSelect, actions
 function renderPanel(props: Partial<HarnessProps> = {}) {
   const all: HarnessProps = {
     onSelect: jest.fn(),
-    actions: { playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn() },
+    actions: { playNext: jest.fn(), addToQueue: jest.fn(), removeSong: jest.fn(), saveToDevice: jest.fn() },
     ...props,
   }
   const view = render(<Harness {...all} />)
@@ -146,6 +146,26 @@ describe("LibraryPanel, an album's page", () => {
     const menu = openMenu(topPage(), "Myth")
     expect(within(menu).queryByRole("menuitem", { name: "Go to album" })).not.toBeInTheDocument()
     expect(within(menu).getByRole("menuitem", { name: "Go to artist" })).toBeInTheDocument()
+  })
+
+  it("saves the album's songs that live only in the cloud to this device", () => {
+    const inCloud = LIBRARY.map((entry) => ({ ...entry, cloud: { key: `library/${entry.id}`, streamUrl: "https://example.test/a" } }))
+    const { props, rerenderWith } = renderPanel({ songs: inCloud })
+    fireEvent.click(screen.getByRole("button", { name: "Moon Safari" }))
+    fireEvent.click(within(topPage()).getByRole("button", { name: "Save to this device" }))
+    expect(props.actions.saveToDevice).toHaveBeenLastCalledWith(inCloud.slice(0, 2))
+
+    const [first, ...rest] = inCloud
+    const oneHere = [{ ...first, file: new File([], "a.flac") }, ...rest]
+    rerenderWith({ songs: oneHere })
+    fireEvent.click(within(topPage()).getByRole("button", { name: "Save 1 song to this device" }))
+    expect(props.actions.saveToDevice).toHaveBeenLastCalledWith([inCloud[1]])
+  })
+
+  it("has nothing to save when the whole album is here", () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole("button", { name: "Moon Safari" }))
+    expect(within(topPage()).queryByRole("button", { name: /to this device/ })).not.toBeInTheDocument()
   })
 
   it("keeps the current song's playback mark", () => {
